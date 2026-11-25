@@ -44,8 +44,9 @@ REQUIRED_TOP_KEYS = {"format", "version", "exported_at", "project", "tables"}
 # 顺序即为重映射顺序（service.py 严格按此顺序执行）；
 # 修改顺序或表名都会破坏导入兼容性，请谨慎变更。
 #
-# 覆盖 25 张表（V1.4 MVP + V3.9 补 volumes + 2026-10-23 批次二十六补
-# chapter_scene_plans / project_skills）：
+# 覆盖 28 张表（V1.4 MVP + V3.9 补 volumes + 2026-10-23 批次二十六补
+# chapter_scene_plans / project_skills + 2026-11-25 Wave 3/4 补
+# commit_impacts / chapter_forecasts / draft_proposals）：
 # - 第一波（仅依赖 projects）：characters / locations / factions / world_rules /
 #   hooks / narrative_debts / volumes / chapters / branches / memories /
 #   reveal_policies / author_style_samples / chapter_summaries / story_states
@@ -89,6 +90,13 @@ EXPORTED_TABLES: tuple[str, ...] = (
     # 属于「项目相关业务表」；追加在末尾（不改既有顺序 = 不破坏旧包的导入兼容契约）。
     "chapter_scene_plans",
     "project_skills",
+    # 2026-11-25 竞品对标 Wave 3/4：三张带 project_id 的新业务表（A3 影响面台账 /
+    # A1 写前预报 / A4 提案）。全部属于「项目相关业务表」⇒ 必须进导出白名单，
+    # 否则导出→导入会静默丢数据（test_project_scoped_migration_tables_are_exported_or_exempt
+    # 的判据）。追加在末尾不改既有顺序。
+    "commit_impacts",
+    "chapter_forecasts",
+    "draft_proposals",
 )
 
 

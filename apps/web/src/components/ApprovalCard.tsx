@@ -100,9 +100,20 @@ interface SuggestionEntry {
   severity?: CriticIssueSeverity;
   /** 选填：问题引文（critic issue 有；warnings/errors 也可附加） */
   quote?: string;
+  /** 选填：引证是否在正文中验真（S1；undefined = 未标注 / 存量报告，按已验真处理） */
+  verified?: boolean;
   /** 真正写入 revision_note 的建议文本 */
   text: string;
 }
+
+/** critic issue 的 S1 扩展字段（后端 quote_verify 写入）。
+ *  ⚠️ 刻意不并入 `api/types.ts`：该文件已在 1500 行体量债账内（只减不增），
+ *  critic_report 本身是自由 dict（后端不建模），组件局部断言即可。 */
+type CriticIssueWithVerification = CriticIssue & {
+  quote_verified?: boolean;
+  quote_match_mode?: string;
+  matched_excerpt?: string;
+};
 
 /** 从 pausePayload 中抽取建议条目。
  *  字段命名以 types.ts ChapterReviewPausePayload + ApprovalCard ReviewReportShape 为准：
@@ -126,12 +137,15 @@ export function extractSuggestions(
     criticReport.issues.forEach((it: CriticIssue, i: number) => {
       const text = (it.suggestion ?? '').trim();
       if (!text) return;
+      const ext = it as CriticIssueWithVerification;
       out.push({
         key: `critic-${i}`,
         source: 'AI 审稿',
         category: it.category,
         severity: it.severity,
         quote: it.quote,
+        // 2026-11-25 S1：未验真线索默认不勾选（防「照假引证无限改稿」）
+        verified: ext.quote_verified,
         text,
       });
     });
@@ -188,21 +202,22 @@ export function ApprovalCard(props: ApprovalCardProps) {
   const criticStatus = (pausePayload['critic_status'] as string | undefined) ?? 'skipped';
   const criticReport = pausePayload['critic_report'] as CriticReport | null | undefined;
 
-  // chapter-review 分支：根据审校报告收集建议条目，默认全选。
+  // chapter-review 分支：根据审校报告收集建议条目。已验真默认选中；
+  // 未验真线索（quote_verified === false）默认不选——作者可手动勾选。
   const suggestions = useMemo<SuggestionEntry[]>(
     () => (stage === 'chapter-review' ? extractSuggestions(pausePayload) : []),
     [stage, pausePayload],
   );
-  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(
-    () => new Set(suggestions.map((s) => s.key)),
-  );
+  const defaultSelected = () =>
+    new Set(suggestions.filter((s) => s.verified !== false).map((s) => s.key));
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(defaultSelected);
   const suggestionsKey = suggestions.map((s) => s.key).join('|');
-  // 当建议列表变化（如 pausePayload 切换 run）时，重置勾选集合为全选。
+  // 当建议列表变化（如 pausePayload 切换 run）时，重置勾选集合（已验真默认选中）。
   // 用派生集合的稳定 hash 作为依赖，避免漏更新；setState 必须放在 effect 里
   // （render 期 setState 会触发额外渲染）。
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => {
-    setSelectedKeys(new Set(suggestions.map((s) => s.key)));
+    setSelectedKeys(defaultSelected());
   }, [suggestionsKey]);
 
   const selectedNote = useMemo(() => {
@@ -427,6 +442,15 @@ export function ApprovalCard(props: ApprovalCardProps) {
                       {s.severity ? (
                         <span className="badge">
                           {CRITIC_SEVERITY_LABEL[s.severity] ?? s.severity}
+                        </span>
+                      ) : null}
+                      {s.verified === false ? (
+                        <span
+                          className="badge"
+                          data-testid="approval-suggestion-unverified"
+                          title="引证未在正文中验真：可能是模型幻觉，默认不勾选"
+                        >
+                          未验真引证
                         </span>
                       ) : null}
                       <div style={{ flex: 1 }} />

@@ -1466,3 +1466,32 @@ a:hover {
 .table__col--status { width: 120px; }
 .table__col--time { width: 180px; }
 .table__col--actions { width: 100px; }
+
+/* S4（2026-11-25）：章节用量条（ChapterUsageBar）。 */
+.chapter-usage-bar {
+  margin: var(--space-2) 0 var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-subtle, #e5e7eb);
+  border-radius: 6px;
+}
+.chapter-usage-bar__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.chapter-usage-bar__track {
+  margin-top: var(--space-2);
+  height: 6px;
+  background: var(--bg-muted, #f3f4f6);
+  border-radius: 3px;
+  overflow: hidden;
+}
+.chapter-usage-bar__fill {
+  height: 100%;
+  background: var(--accent, #3b82f6);
+  transition: width 0.2s ease;
+}
+.chapter-usage-bar__fill--over {
+  background: var(--danger, #dc2626);
+}

@@ -80,6 +80,15 @@ TABLE_META: dict[str, dict[str, Any]] = {
     #   project_id；skill_id **保留**——skills 是跨作品资产、不进项目包（见
     #   service._insert_composite_pk_table 的缺失 skill 跳过 + warning 口径）。
     "project_skills":       {"pk_col": None,                   "pk_prefix": None},
+
+    # L6：2026-11-25 竞品对标 Wave 3/4（三张带 project_id 的新表）
+    # commit_impacts（0039）：纯台账，commit_id / chapter_id 走全局 id 映射。
+    "commit_impacts":       {"pk_col": "impact_id",            "pk_prefix": "imp"},
+    # chapter_forecasts（0040）：推演产物；base_state_version 是**正史版本号**，
+    #   不是外键（story_states 复合主键），导入时原样保留。
+    "chapter_forecasts":    {"pk_col": "forecast_id",          "pk_prefix": "fc"},
+    # draft_proposals（0041）：base_draft_version 同理是版本号（非 FK）。
+    "draft_proposals":      {"pk_col": "proposal_id",          "pk_prefix": "prp"},
 }
 
 

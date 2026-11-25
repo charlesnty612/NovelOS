@@ -169,7 +169,15 @@ def test_resume_value_error_409_via_mocked_resume_async(tmp_path: Path, caplog, 
     wf_mod.control.get_workflow = _stub_def
 
     class _FakeEngine:
-        def resume_async(self, run_id, nodes, human_input=None, regenerate=False):
+        def resume_async(
+            self,
+            run_id,
+            nodes,
+            human_input=None,
+            regenerate=False,
+            token_budget_override=None,
+            override_reason=None,
+        ):
             raise ValueError(
                 "workflow run 'run_paused_001' status='FAILED', must be PAUSED to resume"
             )
@@ -255,7 +263,15 @@ def test_resume_value_error_404_via_mocked_resume_async(tmp_path: Path, caplog, 
     wf_mod.control.get_workflow = _stub_def
 
     class _FakeEngine:
-        def resume_async(self, run_id, nodes, human_input=None, regenerate=False):
+        def resume_async(
+            self,
+            run_id,
+            nodes,
+            human_input=None,
+            regenerate=False,
+            token_budget_override=None,
+            override_reason=None,
+        ):
             raise ValueError("workflow run 'run_paused_002' not found")
 
     orig_engine = wf_mod.control._engine

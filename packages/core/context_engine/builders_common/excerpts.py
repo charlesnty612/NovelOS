@@ -404,6 +404,8 @@ def _character_state_excerpts(
     project_id: str,
     *,
     trigger_corpus: str | None = None,
+    time_point_characters: list[dict[str, Any]] | None = None,
+    time_point_state_version: int | None = None,
 ) -> list[dict[str, Any]]:
     """characters JOIN 最新 state 行。
 
@@ -439,15 +441,28 @@ def _character_state_excerpts(
     apply_policy = trigger_corpus is not None
     corpus_lower = (trigger_corpus or "").lower() if apply_policy else ""
     corpus_empty = apply_policy and not trigger_corpus  # type: ignore[truthiness-function]
+    tp_map: dict[str, dict[str, Any]] = {}
+    if time_point_characters:
+        for entry in time_point_characters:
+            if isinstance(entry, dict) and entry.get("character_id"):
+                tp_map[str(entry["character_id"])] = entry
     out: list[dict[str, Any]] = []
     suppressed: list[dict[str, Any]] = []
     for r in rows:
         cid = r["character_id"]
         inject_mode = _load_inject_mode(r["inject_mode"])
         core = _decode_entity_json(r["core_json"], kind="character", entity_id=cid)
-        state = _decode_entity_json(
-            r["latest_state_json"], kind="character_state", entity_id=cid,
-        )
+        tp_entry = tp_map.get(cid)
+        if tp_entry is not None:
+            # S3（2026-11-25）：补写/重产早期章 ⇒ 状态侧取「该章之前」的时点快照；
+            # 定义侧（role / core / visibility / aliases）仍取 DB 现值——它们不随
+            # 时间推进变化。state 进 excerpt 的形状与 DB 路径逐字同形。
+            tp_state = tp_entry.get("current_state")
+            state = tp_state if isinstance(tp_state, dict) else {}
+        else:
+            state = _decode_entity_json(
+                r["latest_state_json"], kind="character_state", entity_id=cid,
+            )
         full_excerpt: dict[str, Any] = {
             "character_id": cid,
             "name": r["name"],
@@ -456,7 +471,11 @@ def _character_state_excerpts(
             "current_state": state,
             "knowledge_scope": r["visibility"],
             "core_json": core,
-            "latest_state_version": r["latest_state_version"],
+            "latest_state_version": (
+                time_point_state_version
+                if tp_entry is not None
+                else r["latest_state_version"]
+            ),
             # 必须带：relevance._is_character_relevant / _is_location_relevant /
             # _is_faction_relevant 都按 ``char.get("inject_mode") == "always"`` 放行，
             # 此前本键根本不在 excerpt 里 ⇒ 那三条「always 实体完整保留」的规则全是死代码。

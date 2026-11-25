@@ -64,6 +64,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Request, status
+from pydantic import BaseModel
 
 from packages.core.logging_config import get_logger
 from packages.core.story_state import StoryStateService
@@ -83,6 +84,7 @@ from packages.core.story_state.models import (
     CommitResponse,
     RollbackResponse,
     SnapshotResponse,
+    StateAtChapterResponse,
     StateDeltaListItem,
     StateDiffResponse,
     SubmitDeltaResponse,
@@ -91,6 +93,41 @@ from packages.core.story_state.models import (
 log = get_logger("novelos.routers.story_state")
 
 router = APIRouter(tags=["story_state"])
+
+
+class DownstreamImpactRow(BaseModel):
+    """影响面一行（A3）。三组行共用一份形状，按组填充可选键：
+
+    * ``direct``：``matched_entities`` 是命中的实体 id 列表；
+    * ``transitive``：``depth`` 为 BFS 层数（1~3）；
+    * ``undetermined``：``reason='no_impact_fingerprint'``。
+    """
+
+    chapter_id: str
+    chapter_number: int
+    matched_entities: list[str] = []
+    depth: int | None = None
+    reason: str | None = None
+
+
+class DownstreamImpactsResponse(BaseModel):
+    """``GET /projects/{pid}/chapters/{cid}/downstream-impacts``（A3 · 2026-11-25）。
+
+    * ``direct``：后章 commit 触碰了与本章相同的实体（``matched_entities`` 是命中项）；
+    * ``transitive``：由 direct 章新写实体继续传导（``depth`` 为 BFS 层数，上限 3）；
+    * ``undetermined``：后章已提交但无 impacts 记录（老章）⇒ 判不出来，显式登记
+      ``reason='no_impact_fingerprint'``，**不静默漏报**。
+
+    只读：不自动重写任何后章。
+    """
+
+    project_id: str
+    chapter_id: str
+    chapter_number: int
+    own_entities: list[str] = []
+    direct: list[DownstreamImpactRow] = []
+    transitive: list[DownstreamImpactRow] = []
+    undetermined: list[DownstreamImpactRow] = []
 
 
 def _service(request: Request) -> StoryStateService:
@@ -171,6 +208,55 @@ def get_state_version(project_id: str, version: int, request: Request) -> dict:
 
 
 # ----------------------------------------------------------------- deltas
+
+
+@router.get(
+    "/projects/{project_id}/chapters/{chapter_id}/downstream-impacts",
+    response_model=DownstreamImpactsResponse,
+)
+def get_downstream_impacts(project_id: str, chapter_id: str, request: Request) -> dict:
+    """改早期章之前的影响面清单（A3）。
+
+    数据源 ``commit_impacts``（0039）：commit 时确定性提取、回滚时同事务清除。
+    本端点**只读**——是否重产后章由作者决定。
+    """
+    _ensure_project(request, project_id)
+    _ensure_chapter_in_project(request, project_id, chapter_id)
+    from packages.core.story_state.impacts import query_downstream_impacts
+
+    result = query_downstream_impacts(
+        request.app.state.settings.db_path, project_id, chapter_id
+    )
+    if result is None:
+        raise HTTPException(
+            status_code=404, detail=f"chapter {chapter_id!r} not found"
+        )
+    return result
+
+
+@router.get(
+    "/projects/{project_id}/story-state/at",
+    response_model=StateAtChapterResponse,
+)
+def get_state_at_chapter(
+    project_id: str,
+    request: Request,
+    chapter_no: int,
+    mode: str = "after",
+) -> dict:
+    """按章时点状态（2026-11-25 · 竞品对标 Wave 2 · S3）。
+
+    * ``mode=after``（默认）：第 1..N 章全部有效提交之后的状态；
+    * ``mode=before``：第 1..N-1 章的状态（写/重产第 N 章时的前置世界）。
+
+    补写/重产早期章时，主链 ``GET /state`` 恒返回**最新**快照（已含后章状态），
+    本端点才是那类场景的正确输入。``replayed=True`` 表示乱序链走了重放分支。
+    """
+    _ensure_project(request, project_id)
+    try:
+        return _service(request).get_state_at_chapter(project_id, chapter_no, mode=mode)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.post(

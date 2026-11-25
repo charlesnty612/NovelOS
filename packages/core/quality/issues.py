@@ -63,6 +63,39 @@ Category = Literal[
 ]
 """Issue category 枚举，固定 14 个；与 spec §1.3 / §3.7 / §4.x / ai_trace 对齐。"""
 
+# --------------------------------------------------------- issue source axis（S2，2026-11-25）
+#
+# 2026-11-25 S2：给后果轴再加一根**来源轴**——issue 是「谁判出来的」。
+# 竞品独立收敛（webnovel-writer-opencode v3.0 / QianBi-Novel）：LLM 语义审查不能
+# 自动拒章（判不准的东西亮红只会制造假阻断，最终逼作者无脑强锁），技术故障则必须
+# fail-closed。三类来源：
+#
+# - ``deterministic``：确定性规则（默认；存量 issue 无 source 字段时等价此值，零行为变化）；
+# - ``llm_semantic``：LLM critic / deep_reviewer / judge 的语义判定——**永不 block**，
+#   最高封顶 ``confirm``（即使上游误填 severity="error" 且 rule_id 撞 BLOCKING_RULES）；
+# - ``system_fault``：判定不可用（草稿读不到 / schema 或 parser 崩溃 / 契约损坏）——
+#   **恒 block**（fail-closed；快通道也不例外）。
+SOURCE_DETERMINISTIC = "deterministic"
+SOURCE_LLM_SEMANTIC = "llm_semantic"
+SOURCE_SYSTEM_FAULT = "system_fault"
+SOURCE_KINDS = frozenset({SOURCE_DETERMINISTIC, SOURCE_LLM_SEMANTIC, SOURCE_SYSTEM_FAULT})
+
+
+def resolve_issue_source(issue: Any) -> str:
+    """解析 issue 来源轴：``issue.source`` > ``issue.judge_trace["source"]`` > 默认确定性。
+
+    兼容存量：没有 ``source`` 字段的 Issue / dict 一律按 ``deterministic`` 处理——
+    旧报告、旧规则的行为逐位不变。
+    """
+    if issue is None:
+        return SOURCE_DETERMINISTIC
+    src = getattr(issue, "source", None)
+    if not isinstance(src, str):
+        trace = getattr(issue, "judge_trace", None)
+        if isinstance(trace, dict):
+            src = trace.get("source")
+    return src if src in SOURCE_KINDS else SOURCE_DETERMINISTIC
+
 # ----------------------------------------------------------------------------- location helpers
 
 
@@ -105,6 +138,7 @@ def make_issue(
     evidence_refs: Optional[Iterable[str]] = None,
     judge_trace: Optional[dict[str, Any]] = None,
     gate: Optional[Gate] = None,
+    source: Optional[str] = None,
 ) -> Issue:
     """构造 Issue 对象的便捷助手。
 
@@ -130,6 +164,7 @@ def make_issue(
         evidence_refs=ev_list,
         judge_trace=judge_trace,
         gate=gate or "auto",
+        source=source,
     )
     # 材料化：让落库 / 序列化出来的 ``gate`` 字段与解析器同口径（见 :func:`issue_gate`）。
     obj.gate = issue_gate(obj)
@@ -262,10 +297,15 @@ def rule_default_severity(rule_id: str, category: str) -> Severity:
 
 
 def is_blocking_issue(issue: Any) -> bool:
-    """判断一条 issue 是否为 blocking（V3.9 批次 3.1）。
+    """判断一条 issue 是否具备**结构性阻断资格**（V3.9 批次 3.1）。
 
     条件：``severity == "error"`` 且 ``rule_id`` 在 :data:`BLOCKING_RULES` 内。
     其余 error（informational）保留在 issues 列表中，但不把 overall 归零。
+
+    ⚠️ 这里判的是「规则够不够格」，**不含来源轴**：后果权威是 :func:`issue_gate`
+    （2026-11-25 S2 起 `llm_semantic` 最高封顶 ``confirm``、`system_fault` 恒
+    ``block``）。任何「要不要停」的判定必须走 ``issue_gate`` / ``GateSummary``，
+    不要拿本函数另算一套——两套判定会让 LLM 语义 issue 从后门硬停。
     """
     if issue is None:
         return False
@@ -273,6 +313,17 @@ def is_blocking_issue(issue: Any) -> bool:
         getattr(issue, "severity", None) == "error"
         and getattr(issue, "rule_id", None) in BLOCKING_RULES
     )
+
+
+def _base_issue_gate(issue: Any) -> Gate:
+    """来源轴介入前的既有判定（severity / 白名单 / 单条上修）。"""
+    if is_blocking_issue(issue):
+        return "block"
+    if getattr(issue, "rule_id", None) in CONFIRM_RULES:
+        return "confirm"
+    if getattr(issue, "gate", None) == "confirm":
+        return "confirm"
+    return "auto"
 
 
 def issue_gate(issue: Any) -> Gate:
@@ -295,13 +346,15 @@ def issue_gate(issue: Any) -> Gate:
     """
     if issue is None:
         return "auto"
-    if is_blocking_issue(issue):
+    # 2026-11-25 S2：来源轴先于 severity 判定——
+    # 技术故障 fail-closed（不可检 ≠ 合格）；LLM 语义永不 block（封顶 confirm）。
+    source = resolve_issue_source(issue)
+    if source == SOURCE_SYSTEM_FAULT:
         return "block"
-    if getattr(issue, "rule_id", None) in CONFIRM_RULES:
+    gate = _base_issue_gate(issue)
+    if source == SOURCE_LLM_SEMANTIC and gate == "block":
         return "confirm"
-    if getattr(issue, "gate", None) == "confirm":
-        return "confirm"
-    return "auto"
+    return gate
 
 
 def severity_config_fingerprint() -> str:
@@ -322,9 +375,14 @@ __all__ = [
     "Severity",
     "Category",
     "Gate",
+    "SOURCE_DETERMINISTIC",
+    "SOURCE_LLM_SEMANTIC",
+    "SOURCE_SYSTEM_FAULT",
+    "SOURCE_KINDS",
     "Issue",
     "loc",
     "make_issue",
+    "resolve_issue_source",
     "MVP_SEVERITY_MATRIX",
     "MVP_RULE_OVERRIDES",
     "BLOCKING_RULES",

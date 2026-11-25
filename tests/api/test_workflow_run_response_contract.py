@@ -115,6 +115,8 @@ EXPECTED_PREVIEW_KEYS = {
     "total_tokens",
     "token_budget",
     "within_budget",
+    # A2（2026-11-25）：条目化预算被裁条目明细（leave-one-out 留痕，payload 零改写）。
+    "budget_dropped",
 }
 EXPECTED_PREVIEW_LAYER_KEYS = {"id", "label", "token_estimate", "items", "truncated"}
 #: ``items[]`` **逐层键集不同**（L1 带注入策略标记、L2 带 beats 计数），只有这三键

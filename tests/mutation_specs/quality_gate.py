@@ -50,7 +50,7 @@ MUTATIONS = [
     (
         "Q-BLOCK-1",
         "packages/core/quality/aggregate.py",
-        "    blocked = any(is_blocking_issue(it) for it in issues)",
+        "    blocked = any(issue_gate(it) == \"block\" for it in issues)",
         "    blocked = False  # MUT: blocking error 不再把 overall 归零",
         "tests/unit/quality/test_issue_gate.py",
     ),

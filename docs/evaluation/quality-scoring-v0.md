@@ -1,6 +1,6 @@
 # Quality Scoring & Guardrails 规范 v0
 
-> 版本：v0.2（V3.9 批次 3 修订：七维均权 / blocking-informational 聚合 / Q8 默认降级 / foreshadowing 双通道；见附录 A）
+> 版本：v0.4（2026-11-25 来源轴修订；v0.2 = V3.9 批次 3 修订：七维均权 / blocking-informational 聚合 / Q8 默认降级 / foreshadowing 双通道；见附录 A）
 > 适用范围：NovelOS Workflow（PRD §40 + §79 + §106）的 Quality Engine、State Commit 门禁、Regression Eval
 > 主会话方案决策日期：2026-08-23（V3.9 修订：2026-09-13）
 > 撰写日期：2026-08-23
@@ -76,8 +76,12 @@
   // 「必须怎么处理」。auto = 不产生后果；confirm = 不许静默通过（`quality_gate` enforce 下
   // 需带 gate_override 显式接受；来源二选一：rule_id 在 issues.CONFIRM_RULES 内，
   // 或产出侧按量级把该条上修——如 §3.4 trigram > 0.25）；block = 硬停不可覆盖
-  // （rule_id 在 issues.BLOCKING_RULES 内且 severity=error）。字段是材料化回显，
+  // （source=system_fault，或 rule_id 在 issues.BLOCKING_RULES 内且 severity=error）。字段是材料化回显，
   // 权威解析器为 issues.issue_gate()，判定与放行契约见 packages/core/quality/README.md §4.3
+  "source": "deterministic" | "llm_semantic" | "system_fault",
+  // 2026-11-25 S2：来源轴（缺省 deterministic，存量报告零行为变化）。llm_semantic 最高封顶
+  // confirm——永不进 block 组，但仍要求作者显式接受；system_fault 恒 block（不可检 ≠ 合格，
+  // 快通道也不例外）。后果权威仍是 issues.issue_gate()，见 README §4.3
   "category": "schema_validity | timeline_consistency | character_contradiction | world_rule_contradiction | knowledge_leakage | plot | character | continuity | style | pacing | foreshadowing | ai_trace | payoff | compliance",
   // 前 5 类与 Guardrail 一一对应；中 7 类与子分一一对应（ai_trace 为 V3.1 AI 痕迹维度）；payoff 对应 §3.7 爽感体检 H-1~H-5；compliance 对应 §4.6/§4.7/§4.8 合规 Guardrail（REQ-Q6/Q7/Q8）
   "location": "<chapter_id>:<scene_id>:<span_id?>",
@@ -148,9 +152,11 @@ overall = round(
 
 1. ~~任何 Guardrail 出现 `error` 级命中 → `overall = 0`，**绕过加权公式**~~
    **V3.9 批次 3.1 修订（悬崖聚合改造）**：`error` 分 **blocking / informational** 两组，
-   只有 **blocking** 组（`severity=="error"` 且 `rule_id ∈ BLOCKING_RULES`）⇒ `overall = 0`
+   只有 **blocking** 组（`issue_gate(issue) == "block"`：来源 `system_fault`，或确定性规则的
+   `severity=="error"` 且 `rule_id ∈ BLOCKING_RULES`）⇒ `overall = 0`
    并触发 quality_gate enforce 阻断；informational error 保留七维平均部分分，只进 `issues[]`。
-   入表清单与变更流程见 `packages/core/quality/README.md` §4.3/§4.4。
+   **2026-11-25 S2（来源轴）**：`llm_semantic` 封顶 `confirm`（不归零、不硬停，但要求显式接受）；
+   `system_fault` 恒 block。入表清单与变更流程见 `packages/core/quality/README.md` §4.3/§4.4。
 2. 仅 `warning` 级命中 → `overall` 不变，但写入 `issues[]`，由人类 Author 决定是否放弃提交。
 3. `info` 级命中 → 仅记录，不扣分、不阻断。
 4. **V3.9 / P0-1（2026-09-18）修订：后果档与 severity 解耦。** `issues.CONFIRM_RULES`
@@ -188,6 +194,8 @@ overall = round(
   （`MVP_SEVERITY_MATRIX` / `MVP_RULE_OVERRIDES` / `BLOCKING_RULES`，见
   `packages/core/quality/issues.py::severity_config_fingerprint`）——矩阵/白名单变更 = 公式变更，
   历史报告可按 hash 区分评分口径（`packages/core/quality/README.md` §4.4 变更流程）。
+  **2026-11-25 S2**：`_FORMULA_TEXT` 已显式描述来源轴（`issue_gate` 单点判定）⇒ `scoring_formula_hash`
+  随之变化；这是口径变更的正确留痕，不是意外漂移。
 
 ---
 
@@ -459,9 +467,10 @@ overall = round(
 
 ### 4.9 Guardrail 与 Scoring 的衔接
 
-- 任意 **blocking** Guardrail `error`（`rule_id ∈ BLOCKING_RULES`）⇒ `overall = 0` ⇒ 强制阻断 Commit（绕过 §2 加权）；
+- 任意 **blocking** issue（`issue_gate(issue) == "block"`：来源 `system_fault`，或确定性规则的 `rule_id ∈ BLOCKING_RULES` 且 `severity=error`）⇒ `overall = 0` ⇒ 强制阻断 Commit（绕过 §2 加权）；
   informational error（severity=error 但不在白名单）⇒ 保留七维平均部分分（V3.9 批次 3.1）；
-- **confirm** 命中（`rule_id ∈ CONFIRM_RULES`，或该条被产出侧按量级上修 `gate="confirm"`——
+  **2026-11-25 S2**：`llm_semantic` 来源封顶 `confirm`（不归零、不硬停）；`system_fault` 恒 block；
+- **confirm** 命中（`rule_id ∈ CONFIRM_RULES`，或被产出侧按量级上修 `gate="confirm"`——
   如 §3.4 的 trigram confirm 档，P0-1 / 2026-09-18）⇒ `overall` 不变，但 Commit 门禁要求
   显式 `gate_override` 才放行（见 §2.1 修订第 4 条与 `packages/core/quality/README.md` §4.3）；
 - 仅 Guardrail `warning` ⇒ 子分（plot / character / continuity）按 §3.3 流程扣半，并写入 `issues[]`；不阻断；
@@ -638,7 +647,7 @@ function decide_release(baseline, aggregate):
 1. **Overall ≤ MIN_OVERALL_FOR_RELEASE**（默认 70，§7）；
 2. **Overall 与 baseline 绝对差 > TOLERANCE_OVERALL**（默认 2 分）；
 3. **任意 Guardrail 命中 error**（MVP 阶段 schema_validity / character_contradiction / world_rule_contradiction 三条 + 合规阻断 REQ-Q6 / REQ-Q8；**V3.9 批次 3.1 后为 blocking 分组**
-   ——`severity=="error"` 且 `rule_id ∈ BLOCKING_RULES`，清单见 `packages/core/quality/README.md` §4.3）；
+   ——`issue_gate == "block"`：来源 `system_fault`，或 `severity=="error"` 且 `rule_id ∈ BLOCKING_RULES`；清单见 `packages/core/quality/README.md` §4.3）；
 4. ~~**关键子分（character / continuity / foreshadowing）相对 baseline 下降 > 3**（对齐 §85 反例："文笔评分提高但人物一致性下降不能上线"——把 style 提升视为中性，把 character / continuity / foreshadowing 视为硬约束子分）~~；
 5. **任意 Guardrail 的 hit_rate 较 baseline 上升 > 10%**（即使单次没命中 error，但频次恶化也阻断）。
 
@@ -743,5 +752,6 @@ function decide_release(baseline, aggregate):
 |---|---|---|
 | v0 | 2026-08-23 | 首版；与 PRD §37/§38/§82/§83/§84/§85/§86/§110 + 评估报告 R7/R9 对齐；MVP 收窄决策固化 |
 | v0.1 | 2026-08-23 | 增补 §3.7 男频爽感维度（H-1~H-5 五项指标：章末钩子检出率/爽点密度/连续水章预警/黄金三章专项/战力境界递进一致性）；§4.6/§4.7/§4.8 新增 REQ-Q6 参照书相似度 / REQ-Q7 AI 痕迹自检 / REQ-Q8 人工加工占比三条 Guardrail（对齐 v1.2 调研综合与设计决策（2026-08-23，历史文档，软件仓与内容仓均未保留该文件，此引用为当时记录） D2 G-sim / G-ai / G-human）；§4.x 编号顺延。原 §4.6 Guardrail 与 Scoring 的衔接 → §4.9。本版所有阈值均为"建议值，待校准"。 |
+| v0.4 | 2026-11-25 | 来源轴（竞品对标 Wave 1 · S2）：Issue 增 `source`（deterministic / llm_semantic / system_fault）；block 组与 overall 归零统一由 `issue_gate` 单点判定（llm_semantic 封顶 confirm、永不硬停；system_fault 恒 block，快通道也 fail-closed）；`_FORMULA_TEXT` 描述来源轴 ⇒ `scoring_formula_hash` 变。§1.2 字段、§2.1、§2.2、§4.9、§6.3 同步。 |
 | v0.3 | 2026-09-18 | trigram 重复率阈值重定（先验判断被推翻，留痕）：§3.4 高频 n-gram 重复率由「> 8% 即 confirm」改为**两档**——warn 0.16（生成侧 p85）/ confirm 0.25（生成侧 max 0.2097 与事故章 0.3037 的几何中点）；理由是 0.08 落在实测分布内部（人类锚点书 19 章 mean 0.0754 / max 0.0949，9/19 章超 0.08；生成侧 92 章 p50 0.1333，仅 2/92 章低于 0.08）⇒ confirm 退化为橡皮图章。§2.1 修订第 4 条 / §4.9 同步：confirm 档除 `rule_id ∈ CONFIRM_RULES` 外，新增「单条上修」路径（量级依赖的后果不进静态规则表）。 |
 | v0.2 | 2026-09-13 | V3.9 批次 3 修订（R14/R7/3.1/3.2/3.3/3.5）：§2 overall 统一为七维均权（旧加权表标删除线留演化史）；error 分 blocking/informational 两组（§2.1 规则 1、§4.9）；`scoring_formula_hash` 覆盖 severity 矩阵（§2.2）；§3.6 foreshadowing 改埋设/兑现双通道（resolved + 0.9×new）；§3.7 H-3 标 warning（矩阵封顶）、H-5 越级碾压标未实现；§4.8 Q8 默认降为 warning（显式 `NOVELOS_QUALITY_Q8_STRICT=1` 才 error，含 created_by 推断口径）；§6.3 条件 4「baseline −3」标删除线并给出 R7 裁决理由；§1.1/§1.3 补 ai_trace 维度与 error 语义说明。 |

@@ -38,7 +38,6 @@ from packages.core.db import get_connection
 from packages.core.ids import now_iso
 from packages.core.quality.aggregate import GateSummary, summarize_gates
 from packages.core.quality.engine import QualityEngine
-from packages.core.quality.issues import is_blocking_issue
 from packages.core.quality.scoring import DRAFT_UNAVAILABLE
 from packages.core.quality.service import QualityService, build_quality_context, capture_reference_consumption
 from packages.core.story_state.service import StoryStateService
@@ -457,7 +456,8 @@ def _quality_gate_node(ctx: dict[str, Any]) -> dict[str, Any]:
       ``review_report.draft_version`` > 最新一版，见 :func:`_reviewed_draft_version`）；
     - 调 :class:`QualityEngine.evaluate`；
     - 落 ``quality_reports`` 表（与 ``commit`` 不在同一事务——见 :mod:`packages.core.quality.service` 注释）；
-    - **blocking** error issue（``issues.is_blocking_issue``：severity=='error' 且 rule_id
+    - **blocking** error issue（``issues.issue_gate`` 判为 ``block``：确定性规则的
+      severity=='error' 且 rule_id ∈ ``BLOCKING_RULES``；或 ``source=='system_fault'``）
       在阻断白名单）+ ``enforce`` 模式 ⇒ 抛 :class:`ValueError` 阻断；
       informational error（如显式 strict 前的 Q8）只随报告落库、不阻断
       （与 ``aggregate.compute_overall`` 的 blocking/informational 分组同口径，V3.9 批次 3.1）；
@@ -505,14 +505,15 @@ def _quality_gate_node(ctx: dict[str, Any]) -> dict[str, Any]:
 
     mode = _quality_gate_mode(ctx)
     error_issues = [i for i in report.issues if i.severity == "error"]
-    # V3.9 批次 3.1：只有 blocking error 触发 enforce 阻断；informational error 仅落库。
-    blocking_issues = [i for i in error_issues if is_blocking_issue(i)]
-    blocking_rule_ids = [i.rule_id for i in blocking_issues]
-
     # P0-1（2026-09-18）：后果档分组。block 与 confirm 都来自 issues.issue_gate
     # （唯一权威）；confirm 档的放行条件在这里裁定，裁定结果先落报告 _meta 再落库，
     # 保证「接受声明」与本次评估同一次留痕（不依赖第二次写入）。
     gate_summary = summarize_gates(report.issues)
+    # S2（2026-11-25）：block 组**只取 GateSummary**（它按 issue_gate 分组）。
+    # 此前这里另用 `is_blocking_issue` 算一套 ⇒ 两套判定不一致：
+    # LLM 语义 error 即使 `issue_gate` 封顶 confirm，仍会从这条后门把章硬停。
+    blocking_issues = list(gate_summary.blocking_issues)
+    blocking_rule_ids = [i.rule_id for i in blocking_issues]
     accepted_override, override_failure = _resolve_gate_override(
         ctx, list(gate_summary.confirm_rule_ids)
     )
@@ -556,6 +557,9 @@ def _quality_gate_node(ctx: dict[str, Any]) -> dict[str, Any]:
 
     # P0-1：confirm 档在 enforce 模式下未获有效声明 ⇒ 与 blocking 同级阻断。
     confirm_unresolved = bool(gate_summary.confirm_issues) and accepted_override is None
+    # S2（2026-11-25）：来源轴的两端在这里合流——LLM 语义 issue 的 gate 已被
+    # issue_gate 封顶 confirm（永不进 blocking_issues）；system_fault 恒 block。
+    # 「不可检」（draft_unavailable）与 mode 无关，快通道也停（见上）。
     should_block = (
         mode == "enforce" and (bool(blocking_issues) or confirm_unresolved)
     ) or draft_unavailable

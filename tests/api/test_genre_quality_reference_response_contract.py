@@ -64,6 +64,9 @@ EXPECTED_QUALITY_REPORT_KEYS = frozenset(
         "draft_version",
         "created_at",
         "judge",
+        # 2026-11-25 B 级：**运行时**只读告警（quality/session_fatigue.py 注入），
+        # 不是 `quality_reports` 的列 ⇒ 显式列在这里，以免被误读成「表列集」。
+        "advisories",
     }
 )
 
@@ -284,6 +287,8 @@ def test_quality_openapi_declares_issue_fields_despite_extra_allow(tmp_path: Pat
     assert set(issue_props) == {
         "severity", "category", "location", "rule_id", "message",
         "gate", "suggestion", "evidence_refs", "judge_trace",
+        # 2026-11-25 S1/S2：来源轴 + 引证验真（llm_semantic/system_fault 与 quote*）
+        "source", "quote", "quote_verified", "quote_match_mode",
     }, sorted(issue_props)
 
     report_props = schema["components"]["schemas"]["QualityReportResponse"]["properties"]

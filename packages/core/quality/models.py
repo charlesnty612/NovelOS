@@ -41,7 +41,14 @@ class Issue(BaseModel):
             **权威仍是 ``issue_gate``**——字段只能把表外规则单条上修为 ``confirm``，
             不能把表内规则降级。默认 ``"auto"`` 仅为 pydantic 缺省值（直接 ``Issue(...)``
             构造时不材料化）。
-        suggestion / evidence_refs / judge_trace: 可选。
+        suggestion / evidence_refs / judge_trace / source: 可选。
+        source（2026-11-25 S2）：issue 来源轴——``deterministic`` / ``llm_semantic`` /
+            ``system_fault``。默认 ``None`` 等价 ``deterministic``（存量规则零变化）；
+            ``issue_gate`` 按它做分层：LLM 语义永不 ``block``（封顶 ``confirm``），
+            技术故障 fail-closed 恒 ``block``（快通道也不例外）。
+        quote / quote_verified / quote_match_mode（2026-11-25 S1）：LLM 审校引证与
+            验真结果；``quote_verified=None`` = 非 LLM 引证型 issue（确定性规则 /
+            存量报告），零行为影响。
     """
 
     severity: Severity
@@ -53,6 +60,12 @@ class Issue(BaseModel):
     suggestion: Optional[str] = None
     evidence_refs: Optional[list[str]] = None
     judge_trace: Optional[dict[str, Any]] = None
+    # 2026-11-25 S2：来源轴（deterministic / llm_semantic / system_fault）
+    source: Optional[str] = None
+    # 2026-11-25 S1：引证验真（仅 LLM 审校型 issue 有值）
+    quote: Optional[str] = None
+    quote_verified: Optional[bool] = None
+    quote_match_mode: Optional[str] = None
 
 
 # ----------------------------------------------------------------------------- QualityContext
@@ -262,6 +275,11 @@ class QualityReportIssue(BaseModel):
     suggestion: Optional[str] = None
     evidence_refs: Optional[list[str]] = None
     judge_trace: Optional[dict[str, Any]] = None
+    # 2026-11-25 S1/S2：来源轴与引证验真（存量报告缺这些键 → None，出参兼容）
+    source: Optional[str] = None
+    quote: Optional[str] = None
+    quote_verified: Optional[bool] = None
+    quote_match_mode: Optional[str] = None
 
 
 class QualityReportResponse(BaseModel):
@@ -290,3 +308,7 @@ class QualityReportResponse(BaseModel):
     # 非 null 的 judge_json 必然含四维分——`QualityService.save_judge_score`
     # 在写入前用 ``JUDGE_REQUIRED_SCORE_KEYS`` 校验过，缺键抛 ValueError（→422）。
     judge: Optional[QualityJudgeRecord]
+    # B 级（2026-11-25）：**运行时**只读告警（当前唯一来源 = 会话疲劳 WRITE-SESSION-FATIGUE，
+    # `quality/session_fatigue.py`）。不落库、不参与评分 ⇒ 独立于 `quality_reports` 列集，
+    # 显式声明并默认空列表（列表端点不计算它 ⇒ 恒空；章节端点按需注入）。
+    advisories: list[dict[str, Any]] = Field(default_factory=list)

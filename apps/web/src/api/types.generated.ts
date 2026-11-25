@@ -685,6 +685,8 @@ export interface ContextPreview {
   token_budget: number;
   /** total_tokens <= token_budget */
   within_budget: boolean;
+  /** 因预算被裁的条目（agent + kind/id/name + reason='budget_exceeded'） */
+  budget_dropped: Array<Record<string, unknown>>;
 }
 
 export interface ContextPreviewItem {
@@ -957,6 +959,36 @@ export interface DeliveryVerdictResponse {
   chapters?: Array<DeliveryChapter>;
 }
 
+export interface DownstreamImpactRow {
+  /** 影响面一行（A3）。三组行共用一份形状，按组填充可选键： */
+  chapter_id: string;
+  /** 影响面一行（A3）。三组行共用一份形状，按组填充可选键： */
+  chapter_number: number;
+  /** 影响面一行（A3）。三组行共用一份形状，按组填充可选键： */
+  matched_entities?: Array<string>;
+  /** 影响面一行（A3）。三组行共用一份形状，按组填充可选键： */
+  depth?: number | null;
+  /** 影响面一行（A3）。三组行共用一份形状，按组填充可选键： */
+  reason?: string | null;
+}
+
+export interface DownstreamImpactsResponse {
+  /** ``GET /projects/{pid}/chapters/{cid}/downstream-impacts``（A3 · 2026-11-25）。 */
+  project_id: string;
+  /** ``GET /projects/{pid}/chapters/{cid}/downstream-impacts``（A3 · 2026-11-25）。 */
+  chapter_id: string;
+  /** ``GET /projects/{pid}/chapters/{cid}/downstream-impacts``（A3 · 2026-11-25）。 */
+  chapter_number: number;
+  /** ``GET /projects/{pid}/chapters/{cid}/downstream-impacts``（A3 · 2026-11-25）。 */
+  own_entities?: Array<string>;
+  /** ``GET /projects/{pid}/chapters/{cid}/downstream-impacts``（A3 · 2026-11-25）。 */
+  direct?: Array<DownstreamImpactRow>;
+  /** ``GET /projects/{pid}/chapters/{cid}/downstream-impacts``（A3 · 2026-11-25）。 */
+  transitive?: Array<DownstreamImpactRow>;
+  /** ``GET /projects/{pid}/chapters/{cid}/downstream-impacts``（A3 · 2026-11-25）。 */
+  undetermined?: Array<DownstreamImpactRow>;
+}
+
 export interface Draft {
   /** 草稿完整表示，对应 ``drafts`` 表行。 */
   draft_id: string;
@@ -979,6 +1011,37 @@ export interface Draft {
 export interface DraftCreate {
   /** 创建草稿请求体（人工改稿入口）。 */
   content: string;
+}
+
+export interface ForecastGenerateRequest {
+  branch_count?: number;
+}
+
+export interface ForecastResponse {
+  forecast_id: string;
+  project_id: string;
+  chapter_id: string;
+  base_state_version: number;
+  current_state_version: number;
+  is_stale: boolean;
+  selected_index?: number | null;
+  status: string;
+  created_at: string;
+  branches?: Array<Record<string, unknown>>;
+  warnings?: Array<string>;
+}
+
+export interface ForecastSelectRequest {
+  branch_index: number;
+  force?: boolean;
+}
+
+export interface ForecastSelectResponse {
+  forecast_id: string;
+  chapter_id: string;
+  branch_index: number;
+  is_stale: boolean;
+  outline: Record<string, unknown>;
 }
 
 export interface GateReviseRequest {
@@ -1487,6 +1550,56 @@ export interface ProjectUpdate {
   fast_mode?: boolean | null;
 }
 
+export interface ProjectUsage {
+  project_id: string;
+  totals: UsageTotals;
+  by_chapter: Array<UsageBucket>;
+  by_agent: Array<UsageBucket>;
+  by_model: Array<UsageBucket>;
+  default_budget_tokens: number;
+}
+
+export interface ProposalApplyRequest {
+  merge_strategy?: string;
+  applied_by?: string;
+}
+
+export interface ProposalApplyResponse {
+  proposal_id: string;
+  status: string;
+  draft_id: string;
+  draft_version: number;
+  applied_by: string;
+  merge: Record<string, unknown>;
+}
+
+export interface ProposalCreateRequest {
+  content: string;
+  rationale?: string | null;
+  source?: string;
+}
+
+export interface ProposalRejectRequest {
+  rejected_by?: string;
+}
+
+export interface ProposalResponse {
+  proposal_id: string;
+  project_id: string;
+  chapter_id: string;
+  base_draft_version: number;
+  base_content_hash: string;
+  proposed_content: string;
+  rationale?: string | null;
+  source: string;
+  status: string;
+  created_by?: string | null;
+  applied_draft_version?: number | null;
+  applied_by?: string | null;
+  applied_at?: string | null;
+  created_at: string;
+}
+
 export interface ProviderErrorDetail {
   /** 固定 'provider_error' */
   error: string;
@@ -1544,6 +1657,14 @@ export interface QualityReportIssue {
   evidence_refs?: Array<string> | null;
   /** `issues_json[]` 的一格（**出参**形状；与内部 :class:`Issue` 字段同名同义）。 */
   judge_trace?: Record<string, unknown> | null;
+  /** `issues_json[]` 的一格（**出参**形状；与内部 :class:`Issue` 字段同名同义）。 */
+  source?: string | null;
+  /** `issues_json[]` 的一格（**出参**形状；与内部 :class:`Issue` 字段同名同义）。 */
+  quote?: string | null;
+  /** `issues_json[]` 的一格（**出参**形状；与内部 :class:`Issue` 字段同名同义）。 */
+  quote_verified?: boolean | null;
+  /** `issues_json[]` 的一格（**出参**形状；与内部 :class:`Issue` 字段同名同义）。 */
+  quote_match_mode?: string | null;
 }
 
 export interface QualityReportResponse {
@@ -1569,6 +1690,8 @@ export interface QualityReportResponse {
   created_at: string;
   /** ``GET /chapters/{cid}/quality`` 与 ``.../quality/evaluate`` 的出参。 */
   judge: QualityJudgeRecord | null;
+  /** ``GET /chapters/{cid}/quality`` 与 ``.../quality/evaluate`` 的出参。 */
+  advisories?: Array<Record<string, unknown>>;
 }
 
 export interface RelationshipOut {
@@ -1600,6 +1723,8 @@ export interface ResumeRequest {
   model_overrides?: Record<string, unknown> | null;
   author_intent?: string | null;
   target_word_count?: number | null;
+  token_budget_override?: number | null;
+  override_reason?: string | null;
 }
 
 export interface RevealPolicyCreateIn {
@@ -1881,6 +2006,29 @@ export interface StartWorkflowRequest {
   auto_commit?: boolean | null;
 }
 
+export interface StateAtChapterResponse {
+  /** ``GET /projects/{pid}/story-state/at`` 的响应（S3 按章时点状态）。 */
+  project_id: string;
+  /** ``GET /projects/{pid}/story-state/at`` 的响应（S3 按章时点状态）。 */
+  chapter_no: number;
+  /** after = 第 1..N 章之后；before = 第 1..N-1 章 */
+  mode: string;
+  /** ``GET /projects/{pid}/story-state/at`` 的响应（S3 按章时点状态）。 */
+  state_version: number;
+  /** ``GET /projects/{pid}/story-state/at`` 的响应（S3 按章时点状态）。 */
+  state: Record<string, unknown>;
+  /** ``GET /projects/{pid}/story-state/at`` 的响应（S3 按章时点状态）。 */
+  replayed: boolean;
+  /** snapshot / replayed / initial */
+  basis: string;
+  /** ``GET /projects/{pid}/story-state/at`` 的响应（S3 按章时点状态）。 */
+  commit_id?: string | null;
+  /** ``GET /projects/{pid}/story-state/at`` 的响应（S3 按章时点状态）。 */
+  deltas_replayed?: Array<string>;
+  /** ``GET /projects/{pid}/story-state/at`` 的响应（S3 按章时点状态）。 */
+  warnings?: Array<string>;
+}
+
 export interface StateDeltaListItem {
   /** ``GET /projects/{pid}/chapters/{cid}/deltas`` 的**行**（实测恒 18 键）。 */
   delta_id: string;
@@ -2025,6 +2173,25 @@ export interface TimelineEventOut {
   visibility: string;
   /** ``POST /api/projects/{pid}/timeline`` 的响应（``GET .../timeline`` 同款）。 */
   who_knows: Array<string> | null;
+}
+
+export interface UsageBucket {
+  /** 一个分组桶；``key`` 是 id（chapter_id / agent_id / model_id），``label`` 是人类可读名。 */
+  key: string;
+  /** 一个分组桶；``key`` 是 id（chapter_id / agent_id / model_id），``label`` 是人类可读名。 */
+  label?: string | null;
+  /** 一个分组桶；``key`` 是 id（chapter_id / agent_id / model_id），``label`` 是人类可读名。 */
+  calls?: number;
+  /** 一个分组桶；``key`` 是 id（chapter_id / agent_id / model_id），``label`` 是人类可读名。 */
+  effective_tokens?: number;
+}
+
+export interface UsageTotals {
+  calls?: number;
+  prompt_tokens?: number;
+  cached_tokens?: number;
+  completion_tokens?: number;
+  effective_tokens?: number;
 }
 
 export interface ValidationError {

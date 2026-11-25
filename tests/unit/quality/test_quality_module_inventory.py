@@ -174,6 +174,8 @@ _EXPECTED_PUBLIC_SYMBOLS: dict[str, tuple[str, ...]] = {
         "STYLE_TRIGRAM_CONFIRM_THRESHOLD",
     ),
     "service": ("QualityService", "build_quality_context", "compute_char_stats"),
+    # B 级（2026-11-25）：跨章会话疲劳只读告警（WINDOW_HOURS / DECAY_RATIO 是阈值单点）。
+    "session_fatigue": ("detect_session_fatigue", "RULE_ID", "DECAY_RATIO"),
     "style_trend": ("check_style_trend", "WINDOW", "DECAY_THRESHOLD"),
     "wordcount": ("visible_chars", "word_band", "resolve_band_config"),
 }

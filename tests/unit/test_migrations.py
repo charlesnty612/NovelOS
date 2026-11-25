@@ -23,7 +23,7 @@ def _fresh_db(tmp_path: Path) -> Path:
 # ---------------------------------------------------------------------------
 
 
-def test_apply_migrations_creates_43_tables_total(tmp_path: Path):
+def test_apply_migrations_creates_46_tables_total(tmp_path: Path):
     db_path = _fresh_db(tmp_path)
     result = apply_migrations(db_path, MIGRATIONS_DIR)
     # 业务表 = 总表 - _migrations
@@ -56,7 +56,7 @@ def test_apply_migrations_creates_43_tables_total(tmp_path: Path):
     # 0034_commits_draft_version（2026-10-23 · D-10）：仅 ALTER TABLE commits 加
     #   draft_version 可空列（记录「这次定稿的是哪一版草稿」）→ **不增表**，
     #   业务表仍 42，总表仍 43；存量 commits 行该列为 NULL ⇒ 导出侧回退取最新。
-    assert result["tables"] == 43, f"expected 43 (42+_migrations), got {result['tables']}"
+    assert result["tables"] == 46, f"expected 46 (45+_migrations), got {result['tables']}"
     assert "0001_init.sql" in result["applied"]
     assert "0001_init.sql" not in result["skipped"]
     # Sprint 5 review F2：0002_drafts_unique.sql 也应被应用
@@ -233,6 +233,9 @@ def test_apply_migrations_is_idempotent(tmp_path: Path):
         "0036_capability_thinking_override.sql",
         "0037_workflow_runs_project_id.sql",
         "0038_chapters_project_number_unique.sql",
+        "0039_commit_impacts.sql",
+        "0040_chapter_forecasts.sql",
+        "0041_draft_proposals.sql",
     ]
 
     second = apply_migrations(db_path, MIGRATIONS_DIR)
@@ -505,7 +508,7 @@ def test_0029_writing_bible_does_not_touch_existing_rows(tmp_path: Path):
 # ⇒ 八条「单迁移幂等」共用一条断言（迁移号进参数 id ⇒ 失败仍能点名）。
 
 
-def test_business_table_count_is_42(tmp_path: Path):
+def test_business_table_count_is_45(tmp_path: Path):
     db_path = _fresh_db(tmp_path)
     apply_migrations(db_path, MIGRATIONS_DIR)
     conn = get_connection(db_path)
@@ -530,7 +533,7 @@ def test_business_table_count_is_42(tmp_path: Path):
     # V3.9 全量检修 F6：0026 仅给 workflow_runs 加 instance_id 列 → 业务表仍 38
     # P1 规划合并：0027_chapter_scene_plans 加 chapter_scene_plans → 业务表 39
     # 内部消费外部 skill：0032_skills 加 skills + project_skills → 业务表 41
-    assert len(names) == 42, f"expected 42 business tables, got {len(names)}"
+    assert len(names) == 45, f"expected 45 business tables, got {len(names)}"
     # 抽检：PRD §67 关键表
     for expected in ("projects", "characters", "chapters", "commits", "state_deltas", "ai_call_logs"):
         assert expected in names, f"missing table {expected}"

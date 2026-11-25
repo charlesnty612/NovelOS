@@ -44,8 +44,9 @@ def test_health_endpoint_returns_ok(tmp_path: Path):
     # 题材库 P1a：0025_genre_packs.sql 加 genre_packs → 38 业务表
     # P1 规划合并：0027_chapter_scene_plans.sql 加 chapter_scene_plans → 39 业务表
     # 0032_skills 加 skills + project_skills → 41 业务表；0033_model_connections → 42
-    # （含 _migrations 物理共 42）
-    assert data["tables"] == 42
+    # 2026-11-25 竞品对标 Wave 3/4：0039 commit_impacts / 0040 chapter_forecasts /
+    #   0041 draft_proposals → 45 业务表（含 _migrations 物理共 46）
+    assert data["tables"] == 45
 
 
 def test_root_endpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

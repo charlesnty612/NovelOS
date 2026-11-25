@@ -24,6 +24,14 @@
   批次 2.1 起增加全局预算**告警**字段 `_assembly_meta`，超预算只标记、不改写已装配内容——
   一刀切割会破坏 JSON 契约，完整 L0-L9 分层压缩仍留后续 Sprint）。
 
+**A2 条目化预算（2026-11-25 · 竞品对标 Wave 3）**：`budget.py` 把 payload 顶层字段切成
+`ContextEntry`（`entry_id` / `kind` / `content_hash` / `priority 0-3` / `render_order` /
+`tokens`），`allocate_entries` 在「总额 ≤ 预算」时**零裁剪零重排**，超预算时按
+`(priority, render_order)` 贪心并登记 `dropped{reason='budget_exceeded'}`；activated 最终按
+`render_order` 排序（KV-cache 前缀稳定）。结果落在 `_assembly_meta.budget`（只留痕，**payload
+本体不改写**），`preview_context` 的 `budget_dropped` 汇总三个 agent 的 dropped——展示通道
+补齐（此前算出来却没人看得见）。
+
 ## 对外接口
 
 ```python

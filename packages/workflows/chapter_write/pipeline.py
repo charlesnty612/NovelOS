@@ -85,6 +85,7 @@ from packages.core.context_engine.builders import (
     _REFERENCE_CANON_CONSUMER_PLANNER,
     _reference_canon_excerpt,
 )
+from packages.core.context_engine.forbidden_words import load_forbidden_words_for_chapter
 from packages.core.db import get_connection, is_missing_schema_error
 from packages.core.model_router.router import capability_for
 from packages.core.quality.wordcount import (
@@ -718,7 +719,10 @@ def _polish_node(ctx: dict[str, Any]) -> dict[str, Any]:
         "style_constraints": {
             "language": "zh-Hans",
             "pov": "third_person_limited",
-            "forbidden_words": ["仿佛", "如同", "宛如"],
+            # 2026-11-25 S2：禁词来源单点（默认 ∪ 项目绑定题材包）——与初稿
+            # writer / scene_planner 共用同一份清单，杜绝「polisher 多一个宛如、
+            # 少一个本章目标」这类阶段间规则漂移。
+            "forbidden_words": load_forbidden_words_for_chapter(db_path, chapter_id),
         },
     }
 

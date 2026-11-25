@@ -6,6 +6,16 @@
 本目录是 NovelOS State Delta 引擎——Observer / Validator / State Committer 三步之间的
 完整数据契约与落库实现。对齐 ``docs/state-model/state-delta-v0.md``（已迁内容仓 NovelOS-Content:docs/state-model/state-delta-v0.md）的全部语义。
 
+**2026-11-25 竞品对标新增两个只读/派生面**：
+
+- `time_point.py` · `get_state_at_chapter(db_path, project_id, chapter_no, mode)`：按章时点状态。
+  有效提交 = main 分支 + 未回滚（`rollback_of IS NULL` 且 `NOT EXISTS r.rollback_of=c.commit_id`）；
+  顺序链直读 `story_states` 快照，乱序链**从最早快照按章号重放** `state_deltas`（返回
+  `replayed=True` + `deltas_replayed`）。
+- `impacts.py` · `commit_impacts`（0039）台账：`commit_delta` 同事务从 delta 数组确定性提取
+  「哪个实体被谁怎么改」，回滚时同事务删除；`query_downstream_impacts` 输出 direct /
+  transitive（BFS ≤3，只向后传导）/ undetermined（老章无指纹，`reason='no_impact_fingerprint'`）。
+
 ---
 
 ## 1. 职责

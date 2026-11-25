@@ -344,6 +344,11 @@ class ContextPreview(BaseModel):
     total_tokens: int
     token_budget: int
     within_budget: bool = Field(description="total_tokens <= token_budget")
+    # A2（2026-11-25）：条目化预算的 leave-one-out 明细。恒在（无裁剪时为空列表），
+    # 故不给默认值、进 required（与 `within_budget` 同一口径）。
+    budget_dropped: list[dict[str, Any]] = Field(
+        description="因预算被裁的条目（agent + kind/id/name + reason='budget_exceeded'）"
+    )
 
 
 # ---------------------------------------------------------------------------

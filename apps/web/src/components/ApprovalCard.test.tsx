@@ -231,6 +231,57 @@ describe('ApprovalCard', () => {
     expect(screen.getAllByText('AI 腔').length).toBeGreaterThanOrEqual(1);
   });
 
+  it('S1：quote_verified=false 的建议默认不勾选，已验真默认勾选且 note 不含未验真条目', async () => {
+    const onApprove = vi.fn().mockResolvedValue(undefined);
+    render(
+      <ApprovalCard
+        {...baseProps}
+        onApprove={onApprove}
+        pausePayload={{
+          ...baseProps.pausePayload,
+          critic_status: 'ok',
+          critic_report: {
+            schema_version: 'critic-report.v1',
+            prompt_version: 'critic:v1',
+            chapter_id: 'ch_a',
+            overall_comment: '整体尚可。',
+            strengths: [],
+            issues: [
+              {
+                category: 'foreshadowing',
+                severity: 'high',
+                quote: '他握着刀的手却没有一丝颤抖',
+                suggestion: '让玉佩的伏笔提前落一次。',
+                quote_verified: true,
+              },
+              {
+                category: 'ai_flavor',
+                severity: 'low',
+                quote: '他大笑三声，拔剑斩断了整座山门。',
+                suggestion: '删除这句编造的引证。',
+                quote_verified: false,
+              },
+            ],
+          },
+        }}
+      />,
+    );
+    const section = screen.getByTestId('approval-suggestions');
+    expect(section.getAttribute('data-selected-count')).toBe('1');
+    const boxes = screen.getAllByTestId(
+      'approval-suggestion-checkbox',
+    ) as HTMLInputElement[];
+    expect(boxes[0].checked).toBe(true);
+    expect(boxes[1].checked).toBe(false);
+    expect(screen.getByTestId('approval-suggestion-unverified')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('approval-apply-suggestions'));
+    await waitFor(() => expect(onApprove).toHaveBeenCalled());
+    const note = (onApprove.mock.calls[0][1] as { note?: string }).note ?? '';
+    expect(note).toContain('让玉佩的伏笔提前落一次。');
+    expect(note).not.toContain('删除这句编造的引证。');
+  });
+
   it('critic_status=failed 时显示「AI 审稿不可用」弱提示，不影响审批按钮', () => {
     render(
       <ApprovalCard

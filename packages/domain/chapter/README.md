@@ -2,6 +2,14 @@
 
 > 职责：Chapter 聚合根的 CRUD + 状态机迁移约束 + Sprint 5 起的 chapter drafts 人工改稿能力（list / create），对应 ``chapters`` 与 ``drafts`` 两张表（DDL 权威见 ``database/migrations/0001_init.sql``）。
 > 状态：已实现 Sprint 1 + Sprint 5 drafts 扩展。
+>
+> **2026-11-25 竞品对标 Wave 4 新增两个模块**（均只承载领域逻辑，路由层只做参数/错误映射）：
+> - `forecast.py`：写前叙事预报（`chapter_forecasts`，0040）。推演**绝不写 story_states**；
+>   选中分支只写 `chapters.outline_json`；`is_stale` 默认禁选、`force` 显式放行。
+>   `packages/workflows/chapter_plan/forecast.py` 仅为门面再导出（core 路由不得 import workflows）。
+> - `proposals.py`：提案制修订（`draft_proposals`，0041）。旧版永不覆盖（apply 一律经
+>   `ChapterService.create_draft` 新建 version+1）；strict 基线不符 409、`three_way` 段落级
+>   合并冲突段保留作者当前稿；apply 是显式用户主权端点。
 
 ## 职责与边界
 

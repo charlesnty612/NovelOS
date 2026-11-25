@@ -45,47 +45,43 @@
 
 from __future__ import annotations
 
-import json
-import os
 import sqlite3
 import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
-from uuid import uuid4
 
 from packages.core.db import get_connection
 from packages.core.ids import new_id, now_iso
 from packages.core.logging_config import get_logger
+from packages.core.workflow_runtime.checkpoint import (
+    _CHECKPOINT_MAX_BYTES,
+    _CHECKPOINT_TRUNCATED_KEY,
+    _cap_checkpoint_payload,
+    _dump_json,
+    _dump_json_safe,
+    _merge_error,
+    _resolve_checkpoint_exclude,
+    _scrub_ctx_for_checkpoint,
+)
+from packages.core.workflow_runtime.instance import (
+    _PROCESS_INSTANCE_ID,
+    current_instance_id,
+)
+from packages.core.workflow_runtime.recovery import (
+    _active_run_conflict_message,
+    _fetch_run_status,
+    _find_active_run_for_chapter,
+    recover_interrupted_runs,
+)
 from packages.core.workflow_runtime.runs import get_run as _get_run
+from packages.core.workflow_runtime.token_budget import (
+    PAUSE_PAYLOAD_KEY,
+    maybe_token_budget_pause,
+    record_budget_override,
+)
 
 log = get_logger("novelos.workflow_runtime")
-
-
-# ---------------------------------------------------------------------------
-# 进程实例 id（F6：启动自愈归属）
-# ---------------------------------------------------------------------------
-
-_PROCESS_INSTANCE_ID = os.environ.get("NOVELOS_INSTANCE_ID") or uuid4().hex
-"""本服务进程的实例 id（模块导入时生成一次）。
-
-来源：``NOVELOS_INSTANCE_ID`` 环境变量（显式固定跨重启身份）；未设置时退回 uuid4 hex
-（每次进程启动重新生成）。
-
-用途：写 ``workflow_runs.instance_id`` + 限定 ``recover_interrupted_runs`` 的收尾范围。
-「实例」= 一个服务进程（引擎本身无状态，API 层每请求新建引擎）；同进程内所有引擎
-共享该 id，跨进程互不相同——这是「B 启动不误杀 A 在跑的 run」的判据。
-
-语义代价（V3.9 全量检修 F6-a 对抗审查裁决）：未设环境变量时，「上一次的自己」崩溃
-留下的带旧 instance_id 的 RUNNING run **不在**启动自愈范围（跨实例防护的必然结果）——
-用 ``python scripts/db_maintenance.py fix --apply`` 清理；需要重启自愈能力的部署
-（如常驻服务）应显式设置 ``NOVELOS_INSTANCE_ID`` 固定身份。
-"""
-
-
-def current_instance_id() -> str:
-    """返回本进程实例 id（``main.py`` lifespan 启动自愈 / 引擎写 run 行共用）。"""
-    return _PROCESS_INSTANCE_ID
 
 
 # ---------------------------------------------------------------------------
@@ -99,145 +95,6 @@ class PauseRequested(Exception):
     def __init__(self, payload: dict[str, Any]) -> None:
         super().__init__("workflow paused for human input")
         self.payload = payload
-
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-
-def _dump_json(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False)
-
-
-_UNSERIALIZABLE_REPR_LIMIT = 2000
-"""节点产出 / checkpoint 不可序列化时，``repr`` 兜底内容的截断上限（字符）。"""
-
-
-def _repr_truncated(value: Any) -> str:
-    """``repr(value)`` 的截断版；``repr`` 自身抛错时也给出可读替代。
-
-    ``repr`` 的返回值再做一次 ``backslashreplace`` 规范化——孤立代理字符
-    （surrogate）直接写进 SQLite 会抛 ``UnicodeEncodeError``，兜底路径本身
-    不能再抛。
-    """
-    try:
-        text = repr(value)
-    except Exception:  # noqa: BLE001 —— 兜底路径自身不得抛
-        text = f"<unreprable {type(value).__name__}>"
-    text = text.encode("utf-8", "backslashreplace").decode("utf-8")
-    if len(text) > _UNSERIALIZABLE_REPR_LIMIT:
-        text = text[:_UNSERIALIZABLE_REPR_LIMIT] + f"...(truncated, {len(text)} chars)"
-    return text
-
-
-def _dump_json_safe(value: Any) -> tuple[str | None, str | None]:
-    """序列化 ``value``；不可序列化时返回 ``(repr 兜底 JSON, 错误描述)``。
-
-    返回 ``(json_text, error_text)``：
-    - ``error_text is None`` ⇒ 正常序列化；
-    - ``error_text`` 非空 ⇒ **调用方必须按失败处理**（节点标 FAILED / run 走终态），
-      不能把兜底内容当成节点成功产出（C-4：否则 run 永远 RUNNING）。
-
-    兜底 JSON 形如 ``{"__unserializable__": true, "repr": "...", "error": "..."}``，
-    保证落库不抛、审计可读。``None`` 输入按旧语义返回 ``(None, None)``。
-    """
-    if value is None:
-        return None, None
-    try:
-        return _dump_json(value), None
-    except (TypeError, ValueError, RecursionError) as exc:
-        snippet = _repr_truncated(value)
-        message = f"{type(exc).__name__}: {exc}; repr={snippet}"
-        fallback = _dump_json(
-            {
-                "__unserializable__": True,
-                "repr": snippet,
-                "error": f"{type(exc).__name__}: {exc}",
-            }
-        )
-        return fallback, message
-
-
-def _merge_error(existing: str | None, extra: str | None) -> str | None:
-    """把 ``extra`` 追加到 ``existing``（分号分隔）；两者都空 → None。"""
-    if not extra:
-        return existing
-    return f"{existing}; {extra}" if existing else extra
-
-
-def _scrub_ctx_for_checkpoint(
-    ctx: dict[str, Any], exclude: list[str] | None
-) -> dict[str, Any]:
-    """对 ctx 做浅拷贝并剔除 ``exclude`` 顶层键；用于落盘，避免敏感数据进
-    ``workflow_runs.checkpoint_json``。
-
-    非 dict ctx / ``exclude`` 为空/None → 原样返回（调用方兼容性）。
-    """
-    if not exclude or not isinstance(ctx, dict):
-        return ctx
-    scrubbed = {k: v for k, v in ctx.items() if k not in exclude}
-    return scrubbed
-
-
-# ---------------------------------------------------------------------------
-# checkpoint 体积软上限（2026-09-06 审查批次二）
-# ---------------------------------------------------------------------------
-
-_CHECKPOINT_MAX_BYTES = 512 * 1024
-"""checkpoint_json 序列化后的软上限（512KB）。超出时按顶层键体积从大到小
-逐个替换为截断标记，直到回到上限内。
-
-取舍：checkpoint 的恢复语义只服务「PAUSED 后 resume」与崩溃审计；PAUSED
-落盘路径（``_finalize_run`` PAUSED 分支）**不做截断**，保证人工审阅 resume
-拿到全量 ctx；崩溃恢复在单进程部署下由 ``recover_interrupted_runs`` 收尾为
-FAILED（不可 resume），故每节点 checkpoint / 终态落盘可以安全截断。
-"""
-
-_CHECKPOINT_TRUNCATED_KEY = "__checkpoint_truncated__"
-"""截断标记键；值携带 original_bytes 供审计估算被截掉的体积。"""
-
-_CHECKPOINT_MIN_TRUNCATE_BYTES = 4096
-"""小于该体积的顶层值不截断（控制流信号 / 小 payload 保真优先）。"""
-
-
-def _cap_checkpoint_payload(
-    scrubbed: Any, max_bytes: int = _CHECKPOINT_MAX_BYTES
-) -> tuple[Any, int]:
-    """对 scrub 后的 checkpoint 载荷做体积软上限，返回 ``(capped, truncated_n)``。
-
-    - 序列化后 ≤ ``max_bytes`` → 原样返回（零拷贝，热路径零开销）。
-    - 超出 → 顶层键按各自 JSON 体积从大到小逐个替换为
-      ``{"__checkpoint_truncated__": True, "original_bytes": n}``，直到回到
-      上限内；体积 ≤ ``_CHECKPOINT_MIN_TRUNCATE_BYTES`` 的小值不截。
-    - 序列化失败（不可 JSON 值）→ 原样返回，不抛（checkpoint 落盘不能被
-      软上限逻辑打断）。
-    """
-    if not isinstance(scrubbed, dict) or not scrubbed:
-        return scrubbed, 0
-    try:
-        total = len(_dump_json(scrubbed).encode("utf-8"))
-        if total <= max_bytes:
-            return scrubbed, 0
-        sized: list[tuple[str, int]] = []
-        for k, v in scrubbed.items():
-            try:
-                n = len(_dump_json(v).encode("utf-8"))
-            except (TypeError, ValueError):
-                n = 0
-            sized.append((k, n))
-        capped = dict(scrubbed)
-        truncated = 0
-        for k, n in sorted(sized, key=lambda kv: kv[1], reverse=True):
-            if total <= max_bytes or n <= _CHECKPOINT_MIN_TRUNCATE_BYTES:
-                break
-            marker = {_CHECKPOINT_TRUNCATED_KEY: True, "original_bytes": n}
-            capped[k] = marker
-            total = total - n + len(_dump_json(marker).encode("utf-8"))
-            truncated += 1
-        return capped, truncated
-    except Exception:  # noqa: BLE001 —— 软上限失败不阻断 checkpoint 落盘
-        return scrubbed, 0
 
 
 class WorkflowRunConflict(Exception):
@@ -276,117 +133,6 @@ def _get_agent_id(conn: sqlite3.Connection, agent_name: str | None) -> str | Non
         return None
     row = conn.execute("SELECT agent_id FROM agents WHERE name = ?", (agent_name,)).fetchone()
     return row["agent_id"] if row else None
-
-
-def _fetch_run_status(db_path: str | Path, run_id: str) -> str | None:
-    """单行 SELECT workflow_runs.status；run 不存在 → None。
-
-    协作式取消的探针：节点循环开始前 / checkpoint 前各调一次，确认 run
-    是否已被外部置为 CANCELLED。轻量、无锁；SQLite 跨线程由 WAL + busy_timeout
-    保证。返回的 status 是 DB 权威值——内存里持有的旧快照不可信。
-    """
-    conn = get_connection(db_path)
-    try:
-        row = conn.execute(
-            "SELECT status FROM workflow_runs WHERE run_id = ?", (run_id,)
-        ).fetchone()
-    finally:
-        conn.close()
-    return row["status"] if row else None
-
-
-def _find_active_run_for_chapter(
-    conn: sqlite3.Connection,
-    *,
-    chapter_id: str,
-    exclude_run_id: str | None = None,
-) -> dict[str, Any] | None:
-    """同 chapter 下是否存在其他 RUNNING/PENDING 的活跃 run（0017 部分唯一索引的业务侧镜像）。
-
-    语义词源 = ``idx_workflow_runs_active``：
-    ``WHERE status IN ('RUNNING','PENDING') AND chapter_id IS NOT NULL``；
-    ``exclude_run_id`` 供 resume 排除自身（自身此时必为 PAUSED，不受 WHERE 命中）。
-
-    **只用于给出冲突来源的可读消息**——本函数是读操作，与紧随其后的
-    :meth:`WorkflowEngine._mark_run_running` UPDATE 之间存在窗口，权威约束始终在索引。
-    """
-    if exclude_run_id:
-        row = conn.execute(
-            """
-            SELECT run_id, status FROM workflow_runs
-            WHERE chapter_id = ? AND run_id != ? AND status IN ('RUNNING', 'PENDING')
-            ORDER BY started_at DESC
-            LIMIT 1
-            """,
-            (chapter_id, exclude_run_id),
-        ).fetchone()
-    else:
-        row = conn.execute(
-            """
-            SELECT run_id, status FROM workflow_runs
-            WHERE chapter_id = ? AND status IN ('RUNNING', 'PENDING')
-            ORDER BY started_at DESC
-            LIMIT 1
-            """,
-            (chapter_id,),
-        ).fetchone()
-    if row is None:
-        return None
-    return {"run_id": row["run_id"], "status": row["status"]}
-
-
-def _active_run_conflict_message(
-    chapter_id: str | None,
-    active: dict[str, Any] | None,
-    *,
-    verb: str,
-) -> str:
-    """活跃 run 冲突的统一文案（``WorkflowRunConflict`` → HTTP 409 detail）。
-
-    ``verb`` 是动作短语（``"starting a new one"`` / ``"resuming this run"``），
-    与 API 层既有 409 detail 同形，客户端可用同一口径识别；``active`` 为空
-    （异常路径下查不到冲突行）时退化为无细节的短句。
-    """
-    if active is None:
-        return f"chapter {chapter_id!r} already has an active workflow run"
-    return (
-        f"chapter {chapter_id!r} already has an active workflow run "
-        f"(run_id={active['run_id']!r}, status={active['status']!r}); "
-        f"wait for it to reach a terminal state before {verb}"
-    )
-
-
-def _resolve_checkpoint_exclude(db_path: str | Path, run_id: str) -> list[str]:
-    """按 run 反查 workflow 名 → 注册表取回 ``checkpoint_exclude``（M3）。
-
-    注册表是 core 侧 ``packages.core.workflow_registry``（业务流程包在自身 ``__init__``
-    写入 builder）——core 模块不反向 import 业务流程包，依赖方向不变。
-    反查不到 workflow / 未注册 / 未声明 → ``[]``。
-
-    C-34：**未注册 / 反查不到** 是「scrub 静默失效」，必须留 WARNING 可观测；
-    未声明清单（定义存在但没这个键）是合法常态，不警告。不阻断 resume。
-    """
-    from packages.core.workflow_registry import get_workflow
-    from packages.core.workflow_runtime.runs import get_workflow_name_for_run
-
-    name = get_workflow_name_for_run(db_path, run_id)
-    if not name:
-        log.warning(
-            "checkpoint_exclude unresolved for run %s: workflow row not found; "
-            "resume will not scrub checkpoint keys",
-            run_id,
-        )
-        return []
-    definition = get_workflow(name)
-    if not definition:
-        log.warning(
-            "checkpoint_exclude unresolved for run %s: workflow %r is not registered; "
-            "resume will not scrub checkpoint keys",
-            run_id,
-            name,
-        )
-        return []
-    return list(definition.get("checkpoint_exclude") or [])
 
 
 # ---------------------------------------------------------------------------
@@ -462,6 +208,9 @@ class WorkflowEngine:
             raise ValueError("nodes must be a non-empty list")
 
         ctx: dict[str, Any] = dict(initial_ctx or {})
+        if chapter_id:
+            # S4：预算按章聚合需要 chapter_id 在 ctx 里；run 行与 ctx 必须同源。
+            ctx.setdefault("chapter_id", chapter_id)
         if mock_providers is not None:
             ctx["mock_providers"] = mock_providers
         self._checkpoint_exclude = list(checkpoint_exclude or [])
@@ -508,6 +257,8 @@ class WorkflowEngine:
             raise ValueError("nodes must be a non-empty list")
 
         ctx: dict[str, Any] = dict(initial_ctx or {})
+        if chapter_id:
+            ctx.setdefault("chapter_id", chapter_id)
         if mock_providers is not None:
             ctx["mock_providers"] = mock_providers
         self._checkpoint_exclude = list(checkpoint_exclude or [])
@@ -682,12 +433,19 @@ class WorkflowEngine:
         *,
         human_input: dict[str, Any] | None = None,
         regenerate: bool = False,
+        token_budget_override: int | None = None,
+        override_reason: str | None = None,
     ) -> str:
         """从最近一次 PAUSED 状态恢复执行；human_input 并入 ctx["human_input"]。
 
         ``regenerate=True`` 时从挂起节点本身重跑（而非其下一节点），用于「带意见
         重新生成当前关」。此时不会把上一轮的 PENDING 行收尾为 SKIPPED，让审计链
         保留两次执行（首次+重生成）。
+
+        S4（2026-11-25）：``token_budget_override`` 非 None 时写入
+        ``ctx["token_budget_override"]`` 并在 ``ctx["budget_override_audit"]`` 追加
+        一条 ``{previous_budget, new_budget, reason, overridden_at}``——提额是作者
+        的决定，必须可审计。
 
         返回 run_id（同入参）。如无 PAUSED run 或 run 已结束 → 抛 ValueError。
         同 chapter 已被别的 RUNNING/PENDING run 占用 → 抛
@@ -710,6 +468,14 @@ class WorkflowEngine:
             human_input=human_input,
             regenerate=regenerate,
         )
+        if token_budget_override is not None:
+            record_budget_override(
+                ctx, new_budget=token_budget_override, reason=override_reason
+            )
+        # S4：顶层 __pause_payload__ 是「这一次暂停」的载荷。必须消费后清掉——否则它
+        # 留在 checkpoint 里，下一次 Human 节点暂停时 _extract_pause_payload 的顶层优先
+        # 会返回上一次的预算 payload，审批卡显示错内容（旧载荷 ≠ 当前决议）。
+        ctx.pop(PAUSE_PAYLOAD_KEY, None)
 
         # 与 resume_async 同口径：恢复执行期 run 行为 RUNNING（见 _mark_run_running 注释）
         self._mark_run_running(run_id, chapter_id=run.get("chapter_id"))
@@ -730,6 +496,8 @@ class WorkflowEngine:
         *,
         human_input: dict[str, Any] | None = None,
         regenerate: bool = False,
+        token_budget_override: int | None = None,
+        override_reason: str | None = None,
     ) -> str:
         """异步版 :meth:`resume`：参数校验在调用线程同步做，剩余执行在后台线程推进。
 
@@ -739,6 +507,8 @@ class WorkflowEngine:
         - 校验通过后启动 daemon thread 跑 ``_run_nodes_safe``，立即返回 run_id。
         - ``_skip_pending_node_rows`` 等收尾副作用放到后台线程里跑——它本身就是
           :meth:`_run_nodes` 之前必须做的 DB 写，不会影响 API 响应即时性。
+        - S4：``token_budget_override`` / ``override_reason`` 与同步版同语义，
+          在 ctx 拼装后立即写入（审计流水随 checkpoint 落盘，resume 前后可查）。
         """
         run = _get_run(self.db_path, run_id)
         if run is None:
@@ -757,6 +527,12 @@ class WorkflowEngine:
             human_input=human_input,
             regenerate=regenerate,
         )
+        if token_budget_override is not None:
+            record_budget_override(
+                ctx, new_budget=token_budget_override, reason=override_reason
+            )
+        # 同同步版：消费后清掉本次暂停载荷（见 resume 处注释）。
+        ctx.pop(PAUSE_PAYLOAD_KEY, None)
 
         # 恢复执行前把 run 行置回 RUNNING：resume 执行期间 run 不再是「已暂停」，
         # 轮询方（前端 2s 轮询 / auto_revise 等待环）据此继续跟踪直到终态。
@@ -864,6 +640,8 @@ class WorkflowEngine:
         ``_skip_pending_node_rows`` 副作用口径完全一致。
         """
         ctx: dict[str, Any] = dict(run.get("checkpoint_json") or {})
+        if run.get("chapter_id"):
+            ctx.setdefault("chapter_id", run["chapter_id"])
         ctx.setdefault("human_input", {})
         if human_input is not None:
             existing = ctx.get("human_input") or {}
@@ -1083,6 +861,39 @@ class WorkflowEngine:
                     "workflow run %s checkpoint after node %s not JSON-serializable; "
                     "finalized as FAILED",
                     run_id, node.node_id,
+                )
+                return
+
+            # S4（2026-11-25）：累计 token 用量保护。此刻节点已 COMPLETED 且
+            # checkpoint 已落盘 ⇒ 超限置 PAUSED（不是 FAILED），resume 从**下一节点**
+            # 继续（current_node=本节点、其行 COMPLETED），已完成节点不重跑。
+            # payload 落 ctx 顶层（不是节点镜像，避免污染节点 output_json），
+            # API 的 _extract_pause_payload 优先读顶层键。
+            budget_pause = maybe_token_budget_pause(
+                self.db_path,
+                ctx,
+                run_id=run_id,
+                chapter_id=ctx.get("chapter_id"),
+                node=node,
+                next_node_id=(nodes[idx + 1].node_id if idx + 1 < len(nodes) else None),
+            )
+            if budget_pause is not None:
+                ctx[PAUSE_PAYLOAD_KEY] = budget_pause
+                self._finalize_run(
+                    run_id,
+                    status="PAUSED",
+                    ctx=ctx,
+                    current_node=node.node_id,
+                    error=(
+                        "token budget exceeded: "
+                        f"{budget_pause['used_effective_tokens']}"
+                        f"/{budget_pause['budget_tokens']}"
+                    ),
+                )
+                log.info(
+                    "workflow run %s paused at node %s: token budget exceeded",
+                    run_id,
+                    node.node_id,
                 )
                 return
 
@@ -1543,145 +1354,6 @@ class WorkflowEngine:
             conn.commit()
         finally:
             conn.close()
-
-
-# ---------------------------------------------------------------------------
-# Startup self-healing: 工作线程只活在进程内，进程重启后 DB 中残留的 RUNNING
-# run 必为孤儿（永不推进），且会触发 409 唯一索引阻断同 chapter 的新 run。
-# 单进程部署下，启动瞬间不可能存在真正还在跑的 RUNNING run → 一律按中断
-# 收尾为 FAILED；PAUSED 不动（合法持久状态，等待人工 resume）。
-# 此外，对历史已 FAILED/CANCELLED 但节点行仍 RUNNING/PENDING 的孤儿节点
-# （run 收尾时漏掉节点行的产物），启动时一并清扫为 FAILED，避免永远推进。
-# ---------------------------------------------------------------------------
-
-
-def recover_interrupted_runs(
-    db_path: Path | str, instance_id: str | None = None
-) -> list[str]:
-    """启动时把「本实例 + 0026 前旧行」残留的 ``status='RUNNING'`` run 收尾为 FAILED。
-
-    收尾范围（F6）：``instance_id = ? OR instance_id IS NULL``——只清本实例的 run 与
-    ``instance_id IS NULL`` 的历史行（0026 之前无归属标记，保持旧语义一次性收敛）。
-    他实例（别的服务进程）正在跑的 run 绝不动：旧实现无差别清剿全部 RUNNING，
-    实例 B 启动会把实例 A 在跑的 run 置 FAILED（m1_long_run 历史事故）。
-    ``instance_id=None``（不传参的旧调用形态）语义退化为「只收 NULL 旧行」。
-
-    收尾口径：
-    - run 行：``status='FAILED'``, ``error='interrupted: service restart killed worker thread'``,
-      ``ended_at=<UTC now ISO>``。
-    - 该 run 下仍处于 ``RUNNING`` / ``PENDING`` 的节点行：``status='FAILED'``,
-      ``error='interrupted by restart'``, ``ended_at=<UTC now ISO>``（已
-      ``COMPLETED`` / ``FAILED`` / ``SKIPPED`` 的节点行保留原状，便于审计）。
-    - 该 run 遗留的 ``proposed`` / ``validated`` state_delta：``status='superseded'``
-      （C-13；run 已 FAILED 不可能再 commit，保留行不 DELETE）。
-    - 孤儿节点清扫：run 已处于 ``FAILED`` / ``CANCELLED`` 终态（同受 instance_id 归属
-      过滤）、但其下节点行仍为 ``RUNNING`` / ``PENDING`` 的僵尸节点，一并收尾为
-      FAILED（口径同上）。这类残留通常源于历史 bug：run 收尾逻辑漏掉节点行；不处理
-      会一直阻塞唯一索引、产生永远推进的孤儿。
-      ``PAUSED`` run 的 ``PENDING`` 节点行是合法的人工审阅等待状态，绝不动；
-      ``COMPLETED`` run 的 ``RUNNING`` 节点行视为矛盾数据，本次也不扫。
-    - PAUSED / COMPLETED run 本身不动。
-
-    返回受影响 run_id 列表（便于日志）；无受影响返回 ``[]``；任何异常
-    ``log.warning`` 不抛——启动不能被它阻断。
-    """
-    db_path = str(Path(db_path).resolve()) if not str(db_path).startswith(":memory:") else str(db_path)
-    conn = get_connection(db_path)
-    try:
-        # 归属范围：本实例的 run + 0026 前的 NULL 旧行（instance_id = NULL 在 SQL 中
-        # 恒为 UNKNOWN，故 NULL 入参只命中 IS NULL 分支）。
-        scope_sql = "(instance_id = ? OR instance_id IS NULL)"
-
-        # 1) 找出范围内所有 RUNNING run_id（用于更新节点行 + 返回）
-        rows = conn.execute(
-            f"SELECT run_id FROM workflow_runs WHERE status = 'RUNNING' AND {scope_sql}",
-            (instance_id,),
-        ).fetchall()
-        run_ids: list[str] = [row["run_id"] for row in rows]
-        now = now_iso()
-
-        # 2) 收尾 RUNNING run 行（若有范围内 RUNNING run）
-        if run_ids:
-            conn.execute(
-                f"""
-                UPDATE workflow_runs
-                SET status = 'FAILED',
-                    error = 'interrupted: service restart killed worker thread',
-                    ended_at = ?
-                WHERE status = 'RUNNING' AND {scope_sql}
-                """,
-                (now, instance_id),
-            )
-            # 3) 收尾这些 run 下仍处于 RUNNING/PENDING 的节点行
-            placeholders = ",".join("?" for _ in run_ids)
-            conn.execute(
-                f"""
-                UPDATE workflow_run_nodes
-                SET status = 'FAILED',
-                    error = 'interrupted by restart',
-                    ended_at = ?
-                WHERE run_id IN ({placeholders})
-                  AND status IN ('RUNNING', 'PENDING')
-                """,
-                (now, *run_ids),
-            )
-            # 3b) C-13：这些 run 已被收尾为 FAILED、不再可能走 chapter_commit ⇒
-            # 遗留的 proposed/validated delta 归 superseded（不 DELETE，保留审计/FK；
-            # applied / rejected / superseded 不动）。与上面同一连接同一事务。
-            delta_cur = conn.execute(
-                f"""
-                UPDATE state_deltas
-                SET status = 'superseded'
-                WHERE workflow_run_id IN ({placeholders})
-                  AND status IN ('proposed', 'validated')
-                """,
-                (*run_ids,),
-            )
-            if delta_cur.rowcount:
-                log.info(
-                    "recover_interrupted_runs: 收尾 %d 条遗留 pending state_deltas",
-                    delta_cur.rowcount,
-                )
-
-        # 4) 孤儿节点清扫：run 已 FAILED/CANCELLED 终态、但节点行仍
-        # RUNNING/PENDING 的僵尸节点一并收尾。典型产物是历史已 FAILED 但
-        # 当时漏掉节点行的 run（生产库中那条 scene_planner 永远 RUNNING 的
-        # wfrn_fbc58dda2a70）。当前范围内 RUNNING run 收尾后其下节点由步骤 3
-        # 处理，步骤 4 对那些行是幂等空操作；放在最末确保即使无 RUNNING
-        # run（启动时只有终态残留）也照样执行。PAUSED 不扫，COMPLETED 不扫；
-        # 归属范围同上（他实例的终态 run 下的节点行同样不动）。
-        cur = conn.execute(
-            f"""
-            UPDATE workflow_run_nodes
-            SET status = 'FAILED',
-                error = 'interrupted by restart',
-                ended_at = ?
-            WHERE status IN ('RUNNING', 'PENDING')
-              AND run_id IN (
-                SELECT run_id FROM workflow_runs
-                WHERE status IN ('FAILED', 'CANCELLED')
-                  AND {scope_sql}
-              )
-            """,
-            (now, instance_id),
-        )
-        swept = cur.rowcount
-        if swept:
-            log.info(
-                "recover_interrupted_runs: 孤儿节点清扫收尾 %d 条残留 RUNNING/PENDING 节点行",
-                swept,
-            )
-        conn.commit()
-        return run_ids
-    except Exception as exc:  # noqa: BLE001 —— 启动不能被自愈阻断
-        try:
-            conn.rollback()
-        except sqlite3.Error:
-            pass
-        log.warning("recover_interrupted_runs failed (non-fatal): %s", exc)
-        return []
-    finally:
-        conn.close()
 
 
 __all__ = [

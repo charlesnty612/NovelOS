@@ -12,6 +12,7 @@ from packages.core.agent_runtime.prompts import active_prompt_label
 from packages.core.db import get_connection, is_missing_schema_error
 from packages.core.quality.wordcount import resolve_band_config, word_band
 
+from .assembly_time_point import resolve_time_point_state, time_point_payload_meta
 from .builders_common import (
     _AUTHOR_STYLE_SAMPLES_INSTRUCTION,
     _DEFAULT_STYLE_CONSTRAINTS,
@@ -230,10 +231,19 @@ def _build_writer_input_uncached(
             trigger_corpus = "\n".join(scene_text_parts)
 
     # 触发检测下放到 character/world excerpt（应用 aliases/inject_mode 策略）。
+    # S3（2026-11-25）：补写/重产早期章时，角色状态侧切「该章之前」的时点快照
+    # （定义侧仍取 DB 现值）。写最新章 ⇒ tp_result 为 None，逐字走原路径。
+    tp_result = resolve_time_point_state(db_path, project_id, chapter.get("number"))
     conn2 = get_connection(db_path)
     try:
         character_excerpts = _character_state_excerpts(
             conn2, project_id, trigger_corpus=trigger_corpus,
+            time_point_characters=(
+                tp_result["state"].get("characters") if tp_result else None
+            ),
+            time_point_state_version=(
+                tp_result["state_version"] if tp_result else None
+            ),
         )
         world_excerpts = _world_state_excerpts(
             conn2, project_id, trigger_corpus=trigger_corpus,
@@ -349,6 +359,10 @@ def _build_writer_input_uncached(
         plan_json=director_plan,
         scene_plan=scene_plan,
     )
+    # S3：时点读的可观测段（只在补写/重产早期章时出现；正常路径不加键 ⇒ 零行为变化）。
+    tp_meta = time_point_payload_meta(tp_result)
+    if tp_meta is not None:
+        payload["story_state_time_point"] = tp_meta
     # V3.9 批次 2.1：附非注入侧元字段（只告警不阻断）。paged 路径会在二次裁剪后覆盖重算。
     return _attach_assembly_meta(payload)
 

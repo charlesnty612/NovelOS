@@ -421,6 +421,27 @@ class BranchSummary(BaseModel):
     created_at: str
 
 
+class StateAtChapterResponse(BaseModel):
+    """``GET /projects/{pid}/story-state/at`` 的响应（S3 按章时点状态）。
+
+    ``state`` 是**完整快照 JSON**（与 ``SnapshotResponse`` 同形，但嵌套时不强制
+    逐键建模：快照结构由 schema 文档持有，router 只保证它是个对象）。
+    ``replayed=True`` 表示乱序链走了重放分支——调用方应提示作者复核
+    （重放把后章的 delta 叠加到了重提交后的早期章状态上，可能语义漂移）。
+    """
+
+    project_id: str
+    chapter_no: int
+    mode: str = Field(description="after = 第 1..N 章之后；before = 第 1..N-1 章")
+    state_version: int
+    state: dict
+    replayed: bool
+    basis: str = Field(description="snapshot / replayed / initial")
+    commit_id: Optional[str] = None
+    deltas_replayed: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
 __all__ = [
     "BranchCreatedResponse",
     "BranchPromoteResponse",
@@ -431,6 +452,7 @@ __all__ = [
     "ListDiffResponse",
     "RollbackResponse",
     "SnapshotResponse",
+    "StateAtChapterResponse",
     "StateDeltaListItem",
     "StateDiffResponse",
     "SubmitDeltaResponse",

@@ -21,6 +21,7 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { chaptersApi, projectsApi, qualityApi, workflowsApi } from '../api/endpoints';
 import { fetchProjectEffectiveSettings } from '../api/projectSettings';
 import type { ProjectEffectiveSettings } from '../api/types.generated';
+import type { ResumeRequestPayload } from '../api/types';
 import type {
   Chapter,
   Draft,
@@ -39,6 +40,10 @@ import { ErrorBanner } from '../components/ErrorBanner';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { Loading } from '../components/Loading';
 import { ChapterPipelineHeader } from './chapter/ChapterPipelineHeader';
+import { ChapterImpactNotice } from './chapter/ChapterImpactNotice';
+import { ChapterForecastPanel } from './chapter/ChapterForecastPanel';
+import { ChapterProposalPanel } from './chapter/ChapterProposalPanel';
+import { ChapterUsageBar } from './chapter/ChapterUsageBar';
 import { ChapterDeliveryActions } from './chapter/ChapterDeliveryActions';
 import { ChapterDeltasSection } from './chapter/ChapterDeltasSection';
 import { ChapterJudgeSection } from './chapter/ChapterJudgeSection';
@@ -445,7 +450,12 @@ export function ChapterDetailPage() {
   const handleResume = useCallback(
     async (
       approved: boolean,
-      opts?: { revise?: boolean; note?: string },
+      opts?: {
+        revise?: boolean;
+        note?: string;
+        tokenBudgetOverride?: number;
+        overrideReason?: string;
+      },
     ) => {
       if (!selectedRunSummary) return;
       setActionErr(null);
@@ -454,17 +464,30 @@ export function ChapterDetailPage() {
       if (opts?.revise) setReviseLooping(true);
       setSubmitting(true);
       try {
-        // 三态：approve / reject / revise（revise 时 run 以 FAILED(rejected-for-revision) 收尾,
-        // 纯驳回时 run 以 FAILED(error='rejected') 收尾,chapter 保持 DRAFTED。
-        // note 落 plan_json.revision_note，改稿后可重跑 write/review）
-        const human_input: { approved: boolean; revise?: boolean; note?: string } = {
-          approved,
-        };
-        if (opts?.revise) {
-          human_input['revise'] = true;
-          if (opts.note) human_input['note'] = opts.note;
+        // S4（2026-11-25）：token 预算超限的续跑只需要提额，不携带 human_input
+        // （那不是「审批决议」，传给 chapter-commit 的预置批准会在审计表里留下一
+        // 条没人做过的审批记录）。
+        const body: Record<string, unknown> = {};
+        if (opts?.tokenBudgetOverride !== undefined) {
+          body['token_budget_override'] = opts.tokenBudgetOverride;
+          if (opts.overrideReason) body['override_reason'] = opts.overrideReason;
+        } else {
+          // 三态：approve / reject / revise（revise 时 run 以 FAILED(rejected-for-revision) 收尾,
+          // 纯驳回时 run 以 FAILED(error='rejected') 收尾,chapter 保持 DRAFTED。
+          // note 落 plan_json.revision_note，改稿后可重跑 write/review）
+          const human_input: { approved: boolean; revise?: boolean; note?: string } = {
+            approved,
+          };
+          if (opts?.revise) {
+            human_input['revise'] = true;
+            if (opts.note) human_input['note'] = opts.note;
+          }
+          body['human_input'] = human_input;
         }
-        await workflowsApi.resume(selectedRunSummary.run_id, { human_input });
+        await workflowsApi.resume(
+          selectedRunSummary.run_id,
+          body as unknown as ResumeRequestPayload,
+        );
         await Promise.all([chapterCall.reload(), runsReload(), draftsCall.reload(), detailReload()]);
       } catch (e: unknown) {
         setActionErr(e instanceof Error ? e.message : '审批失败');
@@ -690,6 +713,36 @@ export function ChapterDetailPage() {
         />
       ) : chapterCall.loading ? (
         <Loading text="加载章节中…" />
+      ) : null}
+
+      {/* S4（2026-11-25）：本章累计 token 用量条（只读，失败静默）。 */}
+      {chapter ? <ChapterUsageBar projectId={projectId} chapterId={chapterId} /> : null}
+
+      {/* A3（2026-11-25）：已定稿章的影响面提示（改稿前看波及范围）。 */}
+      {chapter ? (
+        <ChapterImpactNotice
+          projectId={projectId}
+          chapterId={chapterId}
+          enabled={String(chapter.status) === 'COMMITTED'}
+        />
+      ) : null}
+
+      {/* A1（2026-11-25）：写前叙事预报（未定稿章可生成/选支；选支只写 outline_json）。 */}
+      {chapter && !['COMMITTED', 'RELEASED'].includes(String(chapter.status)) ? (
+        <ChapterForecastPanel
+          projectId={projectId}
+          chapterId={chapterId}
+          onSelected={() => void chapterCall.reload()}
+        />
+      ) : null}
+
+      {/* A4（2026-11-25）：待处理修稿提案（应用 = 新建草稿版本，旧版永不覆盖）。 */}
+      {chapter && ['DRAFTED', 'REVIEWED'].includes(String(chapter.status)) ? (
+        <ChapterProposalPanel
+          projectId={projectId}
+          chapterId={chapterId}
+          onApplied={() => void Promise.all([chapterCall.reload(), draftsCall.reload()])}
+        />
       ) : null}
 
       {/* V3.9 4.1：quality_gate 阻断出路。gate_blocked 标记在门禁阻断时写入

@@ -1961,6 +1961,252 @@
         }
       }
     },
+    "/api/projects/{project_id}/chapters/{chapter_id}/forecast": {
+      "post": {
+        "tags": [
+          "forecast"
+        ],
+        "summary": "Create Forecast",
+        "operationId": "create_forecast_api_projects__project_id__chapters__chapter_id__forecast_post",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "chapter_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Chapter Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ForecastGenerateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForecastResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/chapters/{chapter_id}/forecasts": {
+      "get": {
+        "tags": [
+          "forecast"
+        ],
+        "summary": "List Chapter Forecasts",
+        "operationId": "list_chapter_forecasts_api_projects__project_id__chapters__chapter_id__forecasts_get",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "chapter_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Chapter Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ForecastResponse"
+                  },
+                  "title": "Response List Chapter Forecasts Api Projects  Project Id  Chapters  Chapter Id  Forecasts Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/chapters/{chapter_id}/forecast/{forecast_id}": {
+      "get": {
+        "tags": [
+          "forecast"
+        ],
+        "summary": "Get Chapter Forecast",
+        "operationId": "get_chapter_forecast_api_projects__project_id__chapters__chapter_id__forecast__forecast_id__get",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "chapter_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Chapter Id"
+            }
+          },
+          {
+            "name": "forecast_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Forecast Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForecastResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/chapters/{chapter_id}/forecast/{forecast_id}/select": {
+      "post": {
+        "tags": [
+          "forecast"
+        ],
+        "summary": "Select Forecast Branch",
+        "operationId": "select_forecast_branch_api_projects__project_id__chapters__chapter_id__forecast__forecast_id__select_post",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "chapter_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Chapter Id"
+            }
+          },
+          {
+            "name": "forecast_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Forecast Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ForecastSelectRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForecastSelectResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/projects/{project_id}/genre-packs": {
       "post": {
         "tags": [
@@ -4175,6 +4421,276 @@
         }
       }
     },
+    "/api/projects/{project_id}/chapters/{chapter_id}/proposals": {
+      "post": {
+        "tags": [
+          "proposals"
+        ],
+        "summary": "Create Draft Proposal",
+        "operationId": "create_draft_proposal_api_projects__project_id__chapters__chapter_id__proposals_post",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "chapter_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Chapter Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProposalCreateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProposalResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "proposals"
+        ],
+        "summary": "List Draft Proposals",
+        "operationId": "list_draft_proposals_api_projects__project_id__chapters__chapter_id__proposals_get",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "chapter_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Chapter Id"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ProposalResponse"
+                  },
+                  "title": "Response List Draft Proposals Api Projects  Project Id  Chapters  Chapter Id  Proposals Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/chapters/{chapter_id}/proposals/{proposal_id}/apply": {
+      "post": {
+        "tags": [
+          "proposals"
+        ],
+        "summary": "Apply Draft Proposal",
+        "operationId": "apply_draft_proposal_api_projects__project_id__chapters__chapter_id__proposals__proposal_id__apply_post",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "chapter_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Chapter Id"
+            }
+          },
+          {
+            "name": "proposal_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Proposal Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProposalApplyRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProposalApplyResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/chapters/{chapter_id}/proposals/{proposal_id}/reject": {
+      "post": {
+        "tags": [
+          "proposals"
+        ],
+        "summary": "Reject Draft Proposal",
+        "operationId": "reject_draft_proposal_api_projects__project_id__chapters__chapter_id__proposals__proposal_id__reject_post",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "chapter_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Chapter Id"
+            }
+          },
+          {
+            "name": "proposal_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Proposal Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProposalRejectRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProposalResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/chapters/{chapter_id}/quality": {
       "get": {
         "tags": [
@@ -5677,6 +6193,120 @@
         }
       }
     },
+    "/api/projects/{project_id}/chapters/{chapter_id}/downstream-impacts": {
+      "get": {
+        "tags": [
+          "story_state"
+        ],
+        "summary": "Get Downstream Impacts",
+        "description": "改早期章之前的影响面清单（A3）。\n\n数据源 ``commit_impacts``（0039）：commit 时确定性提取、回滚时同事务清除。\n本端点**只读**——是否重产后章由作者决定。",
+        "operationId": "get_downstream_impacts_api_projects__project_id__chapters__chapter_id__downstream_impacts_get",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "chapter_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Chapter Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DownstreamImpactsResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/story-state/at": {
+      "get": {
+        "tags": [
+          "story_state"
+        ],
+        "summary": "Get State At Chapter",
+        "description": "按章时点状态（2026-11-25 · 竞品对标 Wave 2 · S3）。\n\n* ``mode=after``（默认）：第 1..N 章全部有效提交之后的状态；\n* ``mode=before``：第 1..N-1 章的状态（写/重产第 N 章时的前置世界）。\n\n补写/重产早期章时，主链 ``GET /state`` 恒返回**最新**快照（已含后章状态），\n本端点才是那类场景的正确输入。``replayed=True`` 表示乱序链走了重放分支。",
+        "operationId": "get_state_at_chapter_api_projects__project_id__story_state_at_get",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "chapter_no",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Chapter No"
+            }
+          },
+          {
+            "name": "mode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "after",
+              "title": "Mode"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StateAtChapterResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/projects/{project_id}/deltas": {
       "post": {
         "tags": [
@@ -6164,6 +6794,66 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/StateDiffResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/usage": {
+      "get": {
+        "tags": [
+          "usage"
+        ],
+        "summary": "Get Project Usage",
+        "operationId": "get_project_usage_api_projects__project_id__usage_get",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "chapter_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "只看某一章",
+              "title": "Chapter Id"
+            },
+            "description": "只看某一章"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectUsage"
                 }
               }
             }
@@ -10392,6 +11082,15 @@
             "type": "boolean",
             "title": "Within Budget",
             "description": "total_tokens <= token_budget"
+          },
+          "budget_dropped": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Budget Dropped",
+            "description": "因预算被裁的条目（agent + kind/id/name + reason='budget_exceeded'）"
           }
         },
         "additionalProperties": true,
@@ -10403,7 +11102,8 @@
           "layers",
           "total_tokens",
           "token_budget",
-          "within_budget"
+          "within_budget",
+          "budget_dropped"
         ],
         "title": "ContextPreview",
         "description": "``GET /chapters/{chapter_id}/context-preview`` 的 200 响应（实测恒 7 键）。\n\n**只读 dry-run**：不调 LLM、不写 ``ai_call_logs``，走独立的预览缓存命名空间。\n体积大且随装配内容演进 ⇒ ``layers[].items[]`` 只建模共有键（见\n:class:`ContextPreviewItem`）。"
@@ -11401,6 +12101,111 @@
         "title": "DeliveryVerdictResponse",
         "description": "``GET /api/projects/{project_id}/delivery-verdict`` 的响应体。"
       },
+      "DownstreamImpactRow": {
+        "properties": {
+          "chapter_id": {
+            "type": "string",
+            "title": "Chapter Id"
+          },
+          "chapter_number": {
+            "type": "integer",
+            "title": "Chapter Number"
+          },
+          "matched_entities": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Matched Entities",
+            "default": []
+          },
+          "depth": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Depth"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "chapter_id",
+          "chapter_number"
+        ],
+        "title": "DownstreamImpactRow",
+        "description": "影响面一行（A3）。三组行共用一份形状，按组填充可选键：\n\n* ``direct``：``matched_entities`` 是命中的实体 id 列表；\n* ``transitive``：``depth`` 为 BFS 层数（1~3）；\n* ``undetermined``：``reason='no_impact_fingerprint'``。"
+      },
+      "DownstreamImpactsResponse": {
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "title": "Project Id"
+          },
+          "chapter_id": {
+            "type": "string",
+            "title": "Chapter Id"
+          },
+          "chapter_number": {
+            "type": "integer",
+            "title": "Chapter Number"
+          },
+          "own_entities": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Own Entities",
+            "default": []
+          },
+          "direct": {
+            "items": {
+              "$ref": "#/components/schemas/DownstreamImpactRow"
+            },
+            "type": "array",
+            "title": "Direct",
+            "default": []
+          },
+          "transitive": {
+            "items": {
+              "$ref": "#/components/schemas/DownstreamImpactRow"
+            },
+            "type": "array",
+            "title": "Transitive",
+            "default": []
+          },
+          "undetermined": {
+            "items": {
+              "$ref": "#/components/schemas/DownstreamImpactRow"
+            },
+            "type": "array",
+            "title": "Undetermined",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "project_id",
+          "chapter_id",
+          "chapter_number"
+        ],
+        "title": "DownstreamImpactsResponse",
+        "description": "``GET /projects/{pid}/chapters/{cid}/downstream-impacts``（A3 · 2026-11-25）。\n\n* ``direct``：后章 commit 触碰了与本章相同的实体（``matched_entities`` 是命中项）；\n* ``transitive``：由 direct 章新写实体继续传导（``depth`` 为 BFS 层数，上限 3）；\n* ``undetermined``：后章已提交但无 impacts 记录（老章）⇒ 判不出来，显式登记\n  ``reason='no_impact_fingerprint'``，**不静默漏报**。\n\n只读：不自动重写任何后章。"
+      },
       "Draft": {
         "properties": {
           "draft_id": {
@@ -11479,6 +12284,148 @@
         ],
         "title": "DraftCreate",
         "description": "创建草稿请求体（人工改稿入口）。\n\n- ``content`` 必填且长度 ≥ 1（pydantic 校验）；上限 500_000 字符（约 50 万字，\n  远大于单章实际目标 ~2200 字；用于防止超大 body DoS）。\n- 不暴露 ``version / created_by / created_at``：version 由 Service 按\n  ``max(version)+1`` 计算；created_by 在人工改稿场景下固定为 ``\"human\"``；\n  created_at 由 ``now_iso()`` 写入。"
+      },
+      "ForecastGenerateRequest": {
+        "properties": {
+          "branch_count": {
+            "type": "integer",
+            "maximum": 5.0,
+            "minimum": 2.0,
+            "title": "Branch Count",
+            "default": 3
+          }
+        },
+        "type": "object",
+        "title": "ForecastGenerateRequest"
+      },
+      "ForecastResponse": {
+        "properties": {
+          "forecast_id": {
+            "type": "string",
+            "title": "Forecast Id"
+          },
+          "project_id": {
+            "type": "string",
+            "title": "Project Id"
+          },
+          "chapter_id": {
+            "type": "string",
+            "title": "Chapter Id"
+          },
+          "base_state_version": {
+            "type": "integer",
+            "title": "Base State Version"
+          },
+          "current_state_version": {
+            "type": "integer",
+            "title": "Current State Version"
+          },
+          "is_stale": {
+            "type": "boolean",
+            "title": "Is Stale"
+          },
+          "selected_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selected Index"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "branches": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Branches",
+            "default": []
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "forecast_id",
+          "project_id",
+          "chapter_id",
+          "base_state_version",
+          "current_state_version",
+          "is_stale",
+          "status",
+          "created_at"
+        ],
+        "title": "ForecastResponse"
+      },
+      "ForecastSelectRequest": {
+        "properties": {
+          "branch_index": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Branch Index"
+          },
+          "force": {
+            "type": "boolean",
+            "title": "Force",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "branch_index"
+        ],
+        "title": "ForecastSelectRequest"
+      },
+      "ForecastSelectResponse": {
+        "properties": {
+          "forecast_id": {
+            "type": "string",
+            "title": "Forecast Id"
+          },
+          "chapter_id": {
+            "type": "string",
+            "title": "Chapter Id"
+          },
+          "branch_index": {
+            "type": "integer",
+            "title": "Branch Index"
+          },
+          "is_stale": {
+            "type": "boolean",
+            "title": "Is Stale"
+          },
+          "outline": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Outline"
+          }
+        },
+        "type": "object",
+        "required": [
+          "forecast_id",
+          "chapter_id",
+          "branch_index",
+          "is_stale",
+          "outline"
+        ],
+        "title": "ForecastSelectResponse"
       },
       "GateReviseRequest": {
         "properties": {
@@ -13600,6 +14547,257 @@
         "title": "ProjectUpdate",
         "description": "部分更新请求体——所有字段均可选，未提供则不修改。\n\n   不允许通过该接口修改 ``project_id / created_at``，这两个字段由系统维护。\n\n   ``word_band`` 与「未提供」区分：未提供 → 保留原值；显式 ``null`` →\n清除覆盖（落 DB NULL）；显式 dict → 校验后写 ``word_band_json``。\n   "
       },
+      "ProjectUsage": {
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "title": "Project Id"
+          },
+          "totals": {
+            "$ref": "#/components/schemas/UsageTotals"
+          },
+          "by_chapter": {
+            "items": {
+              "$ref": "#/components/schemas/UsageBucket"
+            },
+            "type": "array",
+            "title": "By Chapter"
+          },
+          "by_agent": {
+            "items": {
+              "$ref": "#/components/schemas/UsageBucket"
+            },
+            "type": "array",
+            "title": "By Agent"
+          },
+          "by_model": {
+            "items": {
+              "$ref": "#/components/schemas/UsageBucket"
+            },
+            "type": "array",
+            "title": "By Model"
+          },
+          "default_budget_tokens": {
+            "type": "integer",
+            "title": "Default Budget Tokens"
+          }
+        },
+        "type": "object",
+        "required": [
+          "project_id",
+          "totals",
+          "by_chapter",
+          "by_agent",
+          "by_model",
+          "default_budget_tokens"
+        ],
+        "title": "ProjectUsage"
+      },
+      "ProposalApplyRequest": {
+        "properties": {
+          "merge_strategy": {
+            "type": "string",
+            "pattern": "^(strict|three_way)$",
+            "title": "Merge Strategy",
+            "default": "strict"
+          },
+          "applied_by": {
+            "type": "string",
+            "title": "Applied By",
+            "default": "user:local"
+          }
+        },
+        "type": "object",
+        "title": "ProposalApplyRequest"
+      },
+      "ProposalApplyResponse": {
+        "properties": {
+          "proposal_id": {
+            "type": "string",
+            "title": "Proposal Id"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "draft_id": {
+            "type": "string",
+            "title": "Draft Id"
+          },
+          "draft_version": {
+            "type": "integer",
+            "title": "Draft Version"
+          },
+          "applied_by": {
+            "type": "string",
+            "title": "Applied By"
+          },
+          "merge": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Merge"
+          }
+        },
+        "type": "object",
+        "required": [
+          "proposal_id",
+          "status",
+          "draft_id",
+          "draft_version",
+          "applied_by",
+          "merge"
+        ],
+        "title": "ProposalApplyResponse"
+      },
+      "ProposalCreateRequest": {
+        "properties": {
+          "content": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Content"
+          },
+          "rationale": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rationale"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source",
+            "default": "manual"
+          }
+        },
+        "type": "object",
+        "required": [
+          "content"
+        ],
+        "title": "ProposalCreateRequest"
+      },
+      "ProposalRejectRequest": {
+        "properties": {
+          "rejected_by": {
+            "type": "string",
+            "title": "Rejected By",
+            "default": "user:local"
+          }
+        },
+        "type": "object",
+        "title": "ProposalRejectRequest"
+      },
+      "ProposalResponse": {
+        "properties": {
+          "proposal_id": {
+            "type": "string",
+            "title": "Proposal Id"
+          },
+          "project_id": {
+            "type": "string",
+            "title": "Project Id"
+          },
+          "chapter_id": {
+            "type": "string",
+            "title": "Chapter Id"
+          },
+          "base_draft_version": {
+            "type": "integer",
+            "title": "Base Draft Version"
+          },
+          "base_content_hash": {
+            "type": "string",
+            "title": "Base Content Hash"
+          },
+          "proposed_content": {
+            "type": "string",
+            "title": "Proposed Content"
+          },
+          "rationale": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rationale"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By"
+          },
+          "applied_draft_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Applied Draft Version"
+          },
+          "applied_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Applied By"
+          },
+          "applied_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Applied At"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "proposal_id",
+          "project_id",
+          "chapter_id",
+          "base_draft_version",
+          "base_content_hash",
+          "proposed_content",
+          "source",
+          "status",
+          "created_at"
+        ],
+        "title": "ProposalResponse"
+      },
       "ProviderErrorDetail": {
         "properties": {
           "error": {
@@ -13823,6 +15021,50 @@
               }
             ],
             "title": "Judge Trace"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "quote": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quote"
+          },
+          "quote_verified": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quote Verified"
+          },
+          "quote_match_mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quote Match Mode"
           }
         },
         "additionalProperties": true,
@@ -13912,6 +15154,14 @@
                 "type": "null"
               }
             ]
+          },
+          "advisories": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Advisories"
           }
         },
         "additionalProperties": true,
@@ -14089,6 +15339,30 @@
               }
             ],
             "title": "Target Word Count"
+          },
+          "token_budget_override": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 10000000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Token Budget Override"
+          },
+          "override_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Override Reason"
           }
         },
         "type": "object",
@@ -15191,6 +16465,78 @@
         "type": "object",
         "title": "StartWorkflowRequest"
       },
+      "StateAtChapterResponse": {
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "title": "Project Id"
+          },
+          "chapter_no": {
+            "type": "integer",
+            "title": "Chapter No"
+          },
+          "mode": {
+            "type": "string",
+            "title": "Mode",
+            "description": "after = 第 1..N 章之后；before = 第 1..N-1 章"
+          },
+          "state_version": {
+            "type": "integer",
+            "title": "State Version"
+          },
+          "state": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "State"
+          },
+          "replayed": {
+            "type": "boolean",
+            "title": "Replayed"
+          },
+          "basis": {
+            "type": "string",
+            "title": "Basis",
+            "description": "snapshot / replayed / initial"
+          },
+          "commit_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit Id"
+          },
+          "deltas_replayed": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Deltas Replayed"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings"
+          }
+        },
+        "type": "object",
+        "required": [
+          "project_id",
+          "chapter_no",
+          "mode",
+          "state_version",
+          "state",
+          "replayed",
+          "basis"
+        ],
+        "title": "StateAtChapterResponse",
+        "description": "``GET /projects/{pid}/story-state/at`` 的响应（S3 按章时点状态）。\n\n``state`` 是**完整快照 JSON**（与 ``SnapshotResponse`` 同形，但嵌套时不强制\n逐键建模：快照结构由 schema 文档持有，router 只保证它是个对象）。\n``replayed=True`` 表示乱序链走了重放分支——调用方应提示作者复核\n（重放把后章的 delta 叠加到了重提交后的早期章状态上，可能语义漂移）。"
+      },
       "StateDeltaListItem": {
         "properties": {
           "delta_id": {
@@ -15733,6 +17079,72 @@
         ],
         "title": "TimelineEventOut",
         "description": "``POST /api/projects/{pid}/timeline`` 的响应（``GET .../timeline`` 同款）。\n\n⚠️ 主键键名同样是 ``id``（DB 列名 ``timeline_event_id``）。"
+      },
+      "UsageBucket": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "calls": {
+            "type": "integer",
+            "title": "Calls",
+            "default": 0
+          },
+          "effective_tokens": {
+            "type": "integer",
+            "title": "Effective Tokens",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "key"
+        ],
+        "title": "UsageBucket",
+        "description": "一个分组桶；``key`` 是 id（chapter_id / agent_id / model_id），``label`` 是人类可读名。"
+      },
+      "UsageTotals": {
+        "properties": {
+          "calls": {
+            "type": "integer",
+            "title": "Calls",
+            "default": 0
+          },
+          "prompt_tokens": {
+            "type": "integer",
+            "title": "Prompt Tokens",
+            "default": 0
+          },
+          "cached_tokens": {
+            "type": "integer",
+            "title": "Cached Tokens",
+            "default": 0
+          },
+          "completion_tokens": {
+            "type": "integer",
+            "title": "Completion Tokens",
+            "default": 0
+          },
+          "effective_tokens": {
+            "type": "integer",
+            "title": "Effective Tokens",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "title": "UsageTotals"
       },
       "ValidationError": {
         "properties": {

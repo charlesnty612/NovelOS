@@ -60,6 +60,22 @@ def _token_estimate(value: Any) -> int:
     return _estimate_tokens(value)
 
 
+def _collect_budget_dropped(
+    payloads: list[tuple[str, dict[str, Any]]],
+) -> list[dict[str, Any]]:
+    """A2（2026-11-25）：汇总三个 agent 的 ``_assembly_meta.budget.dropped``。
+
+    预览要回答的不只是「花了多少 token」，还有「哪些条目因预算没被激活」——
+    此前这类信息在 payload 里算出来了却没有任何展示通道（数据源存在 ≠ 已进装配）。
+    """
+    out: list[dict[str, Any]] = []
+    for agent, payload in payloads:
+        meta = (payload or {}).get("_assembly_meta") or {}
+        for item in (meta.get("budget") or {}).get("dropped") or []:
+            out.append({"agent": agent, **item})
+    return out
+
+
 def _push_item(
     items: list[dict[str, Any]],
     *,
@@ -570,6 +586,10 @@ def preview_context(
         "total_tokens": total_tokens,
         "token_budget": _TOKEN_BUDGET,
         "within_budget": total_tokens <= _TOKEN_BUDGET,
+        # A2：超预算被登记为未激活的条目（只留痕，payload 本体不改写）。
+        "budget_dropped": _collect_budget_dropped(
+            [("director", director), ("writer", writer), ("observer", observer)]
+        ),
     }
 
 

@@ -27,6 +27,7 @@ from packages.core.context_engine.builders_common import (
     _genre_pack_excerpt,
     _skill_excerpt,
 )
+from packages.core.context_engine.forbidden_words import DEFAULT_FORBIDDEN_WORDS
 from packages.core.db import get_connection, is_missing_schema_error
 from packages.core.quality.wordcount import DEFAULT_TARGET_WORD_COUNT
 
@@ -81,7 +82,8 @@ SCENE_PLANNER_DEFAULT_STYLE: dict[str, Any] = {
     "language": "zh-Hans",
     "pov": "third_person_limited",
     "dialogue_ratio": 0.4,
-    "forbidden_words": ["仿佛", "如同", "本章目标"],
+    # 2026-11-25 S2：禁词来源单点（与 writer / polisher 同一份默认集合）。
+    "forbidden_words": list(DEFAULT_FORBIDDEN_WORDS),
 }
 
 

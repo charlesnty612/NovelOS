@@ -76,6 +76,9 @@ JSON_ID_COLUMNS: dict[str, tuple[str, ...]] = {
     # involved_characters / characters / location 等实体 id ⇒ 必须重映射，
     # 否则导入副本的 scene_plan 指向源项目命名空间（writer 按 id 取实体时悬空）。
     "chapter_scene_plans":  ("payload_json",),
+    # 2026-11-25 Wave 4 A1：预报分支文本里内嵌 character_id / hook_id 等实体 id
+    # ⇒ 导入副本必须重映射（否则推演出的分支指向源项目命名空间）。
+    "chapter_forecasts":    ("branches_json",),
 }
 
 

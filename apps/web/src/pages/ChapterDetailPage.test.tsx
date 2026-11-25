@@ -77,16 +77,16 @@ vi.mock('../api/endpoints', () => ({
   },
   modelProfilesApi: {
     // 默认给可 await 的空列表：章节页 mount 即调 list，未给默认值的 describe
-    // 会撞 `undefined.then`（本文件第 34 行那条注释记的就是这个坑）。
-    // 既有 describe 都各自 mockReset 过，不受此默认值影响。
+    // 会撞 `undefined.then`。既有 describe 都各自 mockReset，不受此默认值影响。
     list: vi.fn(async () => []),
     create: vi.fn(),
     update: vi.fn(),
     remove: vi.fn(),
     test: vi.fn(),
   },
+  // S4：章节页挂载用量条，默认「无用量」保证不抛错（各 describe 按需覆盖）。
+  usageApi: { getProjectUsage: vi.fn(async () => null) },
 }));
-
 // ---- fixtures ----
 const baseChapter = (overrides: Partial<Chapter> = {}): Chapter => ({
   chapter_id: 'ch_001',

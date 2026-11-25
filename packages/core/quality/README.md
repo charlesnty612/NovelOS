@@ -34,11 +34,12 @@ packages/core/quality/
 ├── outline_check.py            # 卷纲质量检查
 ├── style_trend.py              # Style 跨章趋势监测（M2-C）
 ├── wordcount.py                # 章节字数度量与字数带（V3.7）
+├── session_fatigue.py          # 跨章会话疲劳只读告警（B 级 2026-11-25：8 章窗 / 后半衰减 25%）
 ├── detector_evidence.json      # 检测器效果证据表（人工维护；漂移看守比对代码实际值）
 └── detector_evidence_corpus/   # 合成代理语料（供召回脚手架自检；**不是**人类基线）
 ```
 
-> 本清单的 **`.py` 部分（23 个）**与 `tests/unit/quality/test_quality_module_inventory.py`
+> 本清单的 **`.py` 部分（24 个）**与 `tests/unit/quality/test_quality_module_inventory.py`
 > **双向核对**：该用例解析**本段代码树**里的 `.py` 条目，与 `packages/core/quality/`
 > 的 `glob("*.py")` **现场派生**清单比较（集合相等 ⇒ 本 README 多列 / 少列都红）。
 > ⚠️ 权威清单仍是**目录**（不手挑名册）；本清单只是**待比对副本**。
@@ -159,23 +160,34 @@ class Issue(BaseModel):
 
 ### 4.3 后果档：blocking / informational / confirm（V3.9 批次 3.1 + 2026-09-18 P0-1）
 
-`severity == "error"` 不再一律把 overall 归零。判定入口是
-`issues.is_blocking_issue(issue)`；P0-1 起 overall 之外的**后果**由
-`issues.issue_gate(issue)` 给出三档：
+`severity == "error"` 不再一律把 overall 归零。**overall 归零与后果档的唯一权威都是
+`issues.issue_gate(issue)`**（`is_blocking_issue` 只判「规则够不够格」，不含来源轴——任何
+「要不要停」的判定必须走 `issue_gate` / `GateSummary`，拿它另算一套会让 LLM 语义 issue
+从后门硬停）：
 
 ```
-block     ⟺ severity == "error" 且 rule_id ∈ BLOCKING_RULES
-confirm   ⟺ rule_id ∈ CONFIRM_RULES（与 severity 无关）或该条被显式上修
+source    ∈ {deterministic（缺省）, llm_semantic, system_fault}
+block     ⟺ source == "system_fault"
+            或（source ≠ llm_semantic 且 severity == "error" 且 rule_id ∈ BLOCKING_RULES）
+confirm   ⟺ rule_id ∈ CONFIRM_RULES（与 severity 无关）
+            或该条被显式上修（gate="confirm"）
+            或 source == "llm_semantic" 且原本会判 block（封顶 confirm，永不硬停）
 auto      ⟺ 其余
 ```
+
+**来源轴（2026-11-25 S2）**：`llm_semantic`（LLM 语义判定）最高封顶 `confirm`——判不准的
+语义判断亮红只会制造假阻断，所以它永远进不了 `block` 组，但仍要求作者显式接受；
+`system_fault`（技术故障：草稿不可读 / 子分缺失 / parser 崩溃）恒 `block`，即使 severity
+只是 info——「不可检」不是判定结果，是判定不可用，一律 fail-closed（快通道也不例外）。
+存量 issue 无 `source` 字段 ⇒ 按 `deterministic` 处理，旧报告零行为变化。
 
 「显式上修」是**量级依赖**后果的唯一载体（2026-09-18 起）：产出侧算出量级超限时给
 **那一条**打 `gate="confirm"`，其余同 rule_id 的条目照旧 `auto`（先例见下节 trigram 两档）。
 
 | 后果档 | 含义 | overall | quality_gate（enforce） |
 |---|---|---|---|
-| **block** | 提交物本身坏了 / 合规红线 / 评不出来 | `0` | 抛 ValueError 阻断 run，**不可覆盖** |
-| **confirm** | 确定性、可复算的重复类算子命中**且量级落在实测尾带**（作者无从辩驳，但「我认了」是合理回应） | **不变**（非结构性损坏，不靠分数表达） | 无有效 `gate_override` ⇒ 同样阻断；有 ⇒ 放行并留痕 |
+| **block** | 提交物本身坏了 / 合规红线 / 评不出来（含来源为 `system_fault` 的技术故障） | `0` | 抛 ValueError 阻断 run，**不可覆盖** |
+| **confirm** | 确定性、可复算的重复类算子命中**且量级落在实测尾带**；或 LLM 语义判定（作者无从辩驳，但「我认了」是合理回应） | **不变**（非结构性损坏，不靠分数表达） | 无有效 `gate_override` ⇒ 同样阻断；有 ⇒ 放行并留痕 |
 | **auto** | warning / info / informational error | 保留七维平均部分分 | 只落库，不阻断 |
 
 **为什么要第三档（P0-1 事故）**：2026-09-18 某章 9 段逐字重复（章内重复 20.3% /
@@ -184,7 +196,9 @@ trigram 重复 30.37%）照常提交，review 报 `errors: []`、quality `overal
 重复类问题在构造上永远进不了 blocking 白名单 ⇒ severity 三档之下后果只有「过」一档，
 **没有任何一处有权限说「不许静默通过」**。对策不是调阈值，而是要求「看见并显式接受」。
 
-`BLOCKING_RULES` 白名单（`packages/core/quality/issues.py`，6 条）：
+`BLOCKING_RULES` 白名单（`packages/core/quality/issues.py`，6 条；**来源为 `system_fault`
+的 issue 无需入表也恒 block**——技术故障不进这张表，因为它的到期不是「规则命中」而是
+「判定不可用」）：
 
 | rule_id | 入表理由 |
 |---|---|
@@ -237,14 +251,17 @@ reason 为空 ⇒ 阻断，且 `runs.error` 与 `plan_json.revision_note` 同时
 
 ### 4.4 severity / 后果矩阵变更流程（V3.9 批次 3.5 + 2026-09-18 P0-1，必读）
 
-矩阵 / 规则级覆盖 / 阻断白名单 / 确认白名单是**评分口径的一部分**，任一变更必须：
+矩阵 / 规则级覆盖 / 阻断白名单 / 确认白名单 / **来源轴口径**是**评分口径的一部分**，任一变更必须：
 
 1. 改 `packages/core/quality/issues.py`（`MVP_SEVERITY_MATRIX` / `MVP_RULE_OVERRIDES` /
-   `BLOCKING_RULES` / `CONFIRM_RULES`；后果档解析在 `issue_gate`）；
-2. 同步本 README §4（本表 + 白名单表）与 `docs/evaluation/quality-scoring-v0.md` §3.7 / §4
-   （`payoff.py` docstring 若描述 severity 也一并改）——**三处必须同口径**；
-3. `aggregate.formula_hash()` 会自动变（输入含 `severity_config_fingerprint()`：矩阵 + 规则覆盖 +
-   阻断白名单 + 确认白名单），历史报告 `_meta.scoring_formula_hash` 可区分新旧口径；不要手写 hash；
+   `BLOCKING_RULES` / `CONFIRM_RULES` / `SOURCE_KINDS` / `resolve_issue_source`；后果档解析在
+   `issue_gate`）；
+2. 同步本 README §4（本表 + 白名单表 + §4.3 的 source 段）与 `docs/evaluation/quality-scoring-v0.md`
+   §2.1 / §2.2 / §4.9（`payoff.py` docstring 若描述 severity 也一并改）——**三处必须同口径**；
+3. `aggregate.formula_hash()` 会自动变（输入含 `_FORMULA_TEXT` 公式文本 + `severity_config_fingerprint()`：
+   矩阵 + 规则覆盖 + 阻断白名单 + 确认白名单），历史报告 `_meta.scoring_formula_hash` 可区分新旧口径；
+   不要手写 hash。**改公式文本本身（如 2026-11-25 来源轴）同样会让 hash 变**——口径变了就要留痕，
+   不要为了「保持 hash 不变」把新轴藏进实现；
 4. 跑 `python -m pytest tests/unit/quality -q`（`test_severity_matrix.py` / `test_aggregate.py`
    对矩阵内容、白名单、hash 敏感度做了快照与突变验证；P0-1 的后果档另有
    `test_issue_gate.py` + `test_gate_blocking.py`，端到端在 `tests/api/test_gate_confirm_e2e.py`）。
@@ -527,7 +544,8 @@ python scripts/ai_pattern_recall.py --corpus <目录> [--corpus <目录2> ...]
 所有数字均为"建议值待校准"，**未经首批 golden 章节评测前禁止用作产品口径**：
 
 - §2.1 overall：七维平均（`plot + character + continuity + style + pacing + foreshadowing + ai_trace) / 7`）
-- blocking error：`rule_id ∈ BLOCKING_RULES` ⇒ overall = 0；其余 error 为 informational（§4.3）
+- blocking：`issue_gate(issue) == "block"`（来源为 `system_fault`，或确定性规则的
+  `severity=="error"` 且 `rule_id ∈ BLOCKING_RULES`）⇒ overall = 0；其余 error 为 informational（§4.3）
 - confirm 命中：`rule_id ∈ CONFIRM_RULES` **或**该条被产出侧上修 `gate="confirm"` ⇒ overall **不变**
   （不归零），后果由 quality_gate 承担（§4.3）
 - §3.4 trigram 重复率（2026-09-18 重定，两档）：warn 0.16（生成侧 p85）/ confirm 0.25
@@ -542,7 +560,7 @@ python scripts/ai_pattern_recall.py --corpus <目录> [--corpus <目录2> ...]
 
 **维护约定**：阈值/权重变更后必须：
 
-0. severity 矩阵 / 白名单变更：按 §4.4 流程（三处文档 + hash + 回归测试）。
+0. severity 矩阵 / 白名单 / 来源轴变更：按 §4.4 流程（三处文档 + hash + 回归测试）。
 1. 同步更新 `aggregate.formula_text()`（`_FORMULA_TEXT`），`_meta.scoring_formula_hash` 自动重算。
 2. 在 SPEC v0 → v1 的 PR 中显式列出 baseline 偏离（避免评分漂移被遗忘）。
 3. `tests/unit/quality/test_aggregate.py` 中硬编码 `87` 等断言需要更新（先调测试，再调实现，最后跑 §6 Regression）。
@@ -564,7 +582,9 @@ python scripts/ai_pattern_recall.py --corpus <目录> [--corpus <目录2> ...]
      **「不许静默通过」资格**改 `issues.CONFIRM_RULES`（P0-1）。
    - 具体规则产出处也可以直接决定 severity（如 `req_q8` 走 `q8_error_severity()` 读规则默认值 +
      `NOVELOS_QUALITY_Q8_STRICT` 开关；`payoff._payoff_severity()` 读矩阵）——**规则内不得写死 error**。
-   - 阻断语义：`severity=="error"` **且** `rule_id ∈ BLOCKING_RULES` ⇒ overall=0 且 gate 阻断；
+   - 阻断语义：`issue_gate(issue) == "block"` ⇒ overall=0 且 gate 阻断——即确定性规则的
+     `severity=="error"` **且** `rule_id ∈ BLOCKING_RULES`，**或**来源为 `system_fault`（技术故障
+     即使 severity=info 也 fail-closed）；`llm_semantic` 封顶 confirm、永不硬停（2026-11-25 S2）。
      其余 error 为 informational（只进 issues）。因此"改 matrix 不改引擎"的说法在 V3.9.1 前后都不对：
      矩阵/白名单既影响规则读值，也影响 `scoring_formula_hash`（见 §4.4 变更流程）。
    - **后果轴（P0-1）**：severity 只管「多严重」，`issue_gate()` 才是后果权威。要「必须显式接受」

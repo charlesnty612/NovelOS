@@ -79,6 +79,9 @@ def _draft_unavailable_issue(subscore: str) -> Issue:
             "不可检：草稿表（drafts）不可用，本次评估未进行 —— "
             "这不是质量意见，请修复草稿表后重跑（不要去补 plan_json / submit_delta）"
         ),
+        # 2026-11-25 S2：技术故障来源轴——issue_gate 对它恒 block（fail-closed），
+        # 即使快通道（report 模式）也不例外；与「LLM 语义永不 block」互为反面。
+        source="system_fault",
     )
 
 

@@ -86,12 +86,14 @@ MUTATIONS = [
     ),
     (
         # CE-7：state_json 退回 _parse_json ⇒ [1,2,3] 以数组形态进 current_state
+        # 2026-11-25 锚点更新：S3 时点状态把该调用挪进 `else:` 分支（缩进 +4），
+        # 语义判据不变——把受控解码换成裸 _parse_json。
         "CE-7",
         "packages/core/context_engine/builders_common/excerpts.py",
-        '        state = _decode_entity_json(\n'
-        '            r["latest_state_json"], kind="character_state", entity_id=cid,\n'
-        '        )\n',
-        '        state = _parse_json(r["latest_state_json"]) or {}\n',
+        '            state = _decode_entity_json(\n'
+        '                r["latest_state_json"], kind="character_state", entity_id=cid,\n'
+        '            )\n',
+        '            state = _parse_json(r["latest_state_json"]) or {}\n',
         "tests/unit/test_character_excerpt_fidelity.py",
     ),
     (

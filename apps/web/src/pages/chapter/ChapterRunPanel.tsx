@@ -9,6 +9,7 @@ import { ApprovalCard } from '../../components/ApprovalCard';
 import { ErrorBanner, InfoBanner } from '../../components/ErrorBanner';
 import { EmptyState } from '../../components/EmptyState';
 import { WorkflowRunStatusBadge } from '../../components/ChapterStatusBadge';
+import { isTokenBudgetPause, TokenBudgetPauseCard } from './TokenBudgetPauseCard';
 import { formatDateTime, formatJson } from '../../utils/format';
 import {
   countHighRiskChanges,
@@ -40,7 +41,12 @@ export function ChapterRunPanel({
   submitting: boolean;
   onApprove: (
     approved: boolean,
-    opts?: { revise?: boolean; note?: string },
+    opts?: {
+      revise?: boolean;
+      note?: string;
+      tokenBudgetOverride?: number;
+      overrideReason?: string;
+    },
   ) => Promise<void> | void;
 }) {
   return (
@@ -113,19 +119,37 @@ export function ChapterRunPanel({
         )}
       </div>
 
-      {/* 审批卡片：PAUSED + 含 __pause_payload__ 时渲染 */}
+      {/* 审批卡片：PAUSED + 含 __pause_payload__ 时渲染。
+           S4（2026-11-25）：token 预算超限不是「待决议」，走专用恢复卡
+           （显示用量明细 + 提额续跑），不渲染三态审批卡——否则作者会看到
+          「批准/驳回」而实际只需要提额。 */}
       {detailRun && detailRun.status === 'PAUSED' && pausePayload ? (
         <div className="panel__section">
-          <div className="panel__section-title">审批</div>
-          <ApprovalCard
-            stage={String(pausePayload['stage'] ?? '')}
-            message={String(pausePayload['message'] ?? '请人工决议')}
-            pausePayload={pausePayload}
-            highRiskChangeCount={countHighRiskChanges(pausePayload)}
-            submitting={submitting}
-            error={null}
-            onApprove={onApprove}
-          />
+          <div className="panel__section-title">
+            {isTokenBudgetPause(pausePayload) ? '预算' : '审批'}
+          </div>
+          {isTokenBudgetPause(pausePayload) ? (
+            <TokenBudgetPauseCard
+              pausePayload={pausePayload}
+              submitting={submitting}
+              onResume={(override, reason) =>
+                onApprove(true, {
+                  tokenBudgetOverride: override,
+                  overrideReason: reason ?? undefined,
+                })
+              }
+            />
+          ) : (
+            <ApprovalCard
+              stage={String(pausePayload['stage'] ?? '')}
+              message={String(pausePayload['message'] ?? '请人工决议')}
+              pausePayload={pausePayload}
+              highRiskChangeCount={countHighRiskChanges(pausePayload)}
+              submitting={submitting}
+              error={null}
+              onApprove={onApprove}
+            />
+          )}
         </div>
       ) : null}
 

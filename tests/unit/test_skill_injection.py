@@ -539,7 +539,8 @@ def test_migration_adds_two_business_tables(tmp_path):
     db_path = tmp_path / "m.db"
     apply_migrations(db_path, MIGRATIONS_DIR)
     # count_tables 含 _migrations ⇒ 42
-    assert count_tables(db_path) == 43
+    # 0039~0041（Wave 3/4）再 +3 → 45 业务表（含 _migrations 共 46）
+    assert count_tables(db_path) == 46
 
 
 def test_review_side_skill_read_propagates_lock_error(tmp_path, monkeypatch):

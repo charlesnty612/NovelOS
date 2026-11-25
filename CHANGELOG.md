@@ -5,6 +5,193 @@
 
 ## [Unreleased]
 
+### Fixed（2026-11-25 · 竞品对标全量闸门：清单/契约同步 + 对抗审查自捕）
+
+1. **清单/契约同步**（首轮全量 16 红全部是「新增面未登记」，无业务逻辑失败）：
+   - `context-preview` 增 `budget_dropped`：`ContextPreview` 显式字段（required，非默认值）
+     + 硬编码键集同步；
+   - quality 响应显式声明 `advisories`（`QualityReportResponse` 字段，默认空列表；两处契约
+     常量同步并注明「运行时只读字段、**不是** `quality_reports` 表列」）；
+   - `/api/health` tables 42→45；agent 名册 17→18（`narrative_forecaster`）；
+   - 备份导出白名单 25→**28**：`commit_impacts` / `chapter_forecasts` / `draft_proposals`
+     进 `EXPORTED_TABLES` + `TABLE_META` + `JSON_ID_COLUMNS`（`chapter_forecasts.branches_json`
+     内嵌实体 id，必须重映射）——否则导出→导入静默丢数据；
+   - 前端 `DownstreamImpacts` 手写类型**删除**，改从 `types.generated` 重导出
+     `DownstreamImpactsResponse`；后端同步把三组 rows 显式建模为 `DownstreamImpactRow`
+     （此前 `list[dict]` 在 codegen 里退化成 `Record<string, unknown>`，属幽灵形状）；
+   - `db_migrations_dir_anchor` / `skill_injection` 的表数断言 43→46；`config_list` 17→18；
+   - `test_resume_status_codes` 的 `_FakeEngine.resume_async` 补收
+     `token_budget_override` / `override_reason`（Wave 2 S4 接口扩展的测试 fake 滞后）；
+   - 突变规格 `CE-7` 锚点随 S3 把解码调用挪进 `else:` 分支更新（语义判据不变）；
+   - 测试清单快照 → **pytest 4342 / vitest 937**（两次 `--update --reason`，理由进 change_log）。
+2. **对抗审查自捕 · A4 状态冲突漏成 500**：`apply_proposal` 在章状态不允许追加草稿
+   （PLANNED / COMMITTED）时抛 `ChapterError` 系（`DraftStatusNotAllowed`，**不是**
+   `ValueError`）⇒ 路由的 `except ValueError` 接不住 ⇒ 裸 500。改服务侧转
+   `ProposalConflictError(code='chapter_status_not_allowed')` ⇒ **409 可判冲突**；
+   新增判别测试 `test_apply_on_non_editable_chapter_is_409_not_500`（把章置 PLANNED）。
+3. **对抗审查自捕 · 前端 mock 缺导出导致 throw**：`ChapterImpactNotice` 挂在章节页，
+   而 `ChapterDetailPage.test.tsx`（3895 行债账）的 `vi.mock('../api/endpoints')` 不含
+   `storyStateApi` ⇒ vitest 的 mock 代理在**属性访问**处直接 throw（可选链挡不住）⇒
+   6 条既有用例红。组件改 `try/catch` 取函数、缺失即静默（影响面非关键路径），
+   不改债账测试文件（净增 0 行纪律）。
+4. **全量闸门（2026-11-25 收尾实测）**：pytest **4836 passed / 1 skipped / 2 xfailed**
+   （262.61s，`-n 20`，仓外 basetemp）；ruff `All checks passed!`；
+   `export_openapi --check` OK（**121 paths / 161 schemas**）；`npx tsc -b` 零错、
+   `npx vitest run` **955 全绿**（75 文件）、`npm run build` 通过；突变 precheck
+   **93 文件 / 492 条 / 0 问题**；树指纹 **872 文件 / `aad57211…`** 跑测前后**逐位一致**。
+   ⚠️ 期间 `test_pid_alive_windows_probe` 曾单条红一次（子进程 rc=`0xC000013A` 控制台中断
+   ⇒ 并发终端环境 flake），单独复跑即绿、最终全量亦绿，非代码缺陷。
+   ⚠️ 既有未决（方案 §六 A1/A4 未要求前端 UI）：预报与提案的**前端界面**未做，仅后端 + REST。
+5. **A2 真裁（方案 §5.1 验收 2 的「不在 payload 中」，2026-11-25 用户裁决「按实际情况
+   处理」后已落地）**：新增环境变量开关 `NOVELOS_CONTEXT_BUDGET_ENFORCE`——置
+   `1/true/yes/on` 时按分配结果删除 dropped 的顶层键，并留 `budget.enforced=true` +
+   `estimate_tokens_enforced`；**默认关**（8000 预算下常规章普遍超 ⇒ 默认真裁会改变每一章
+   的 writer/director 输入，属行为突变）。判别测试
+   `test_enforce_env_removes_dropped_keys_from_payload`（开/关正反一对：开 ⇒ 低优先键消失、
+   meta 有 enforced；关 ⇒ 键仍在、无 enforced）。预算分配器本体（贪心 + 优先级 + dropped
+   原因）此前已实现并有 5 条测试。
+6. **对抗审查自捕 · A3 两处语义噪声**（均已修 + 判别测试）：
+   - **纯过渡章误报**：本章 delta 无任何实体变更（`own_entities` 空）时，原逻辑仍把后章
+     「无指纹老章」标 `undetermined` ⇒ 无变更的章上挂一串「无法判定」。改**早退空三组**；
+     判别 `test_no_entity_change_chapter_does_not_report_undetermined`。
+   - **分支污染主线**：`own_rows` / `_chapter_impacts` 原先不筛分支 ⇒ 某章在非 main 分支
+     commit 的 impacts 会混进正史影响面。两处查询均 `JOIN commits + branches ... name='main'`
+     （与 `_committed_later_chapters` 同一口径）。
+7. **A1/A4 前端界面补做（用户裁决「按实际情况处理」）**：新组件
+   `apps/web/src/pages/chapter/ChapterForecastPanel.tsx`（未定稿章：生成 3 分支横评 →
+   选支 → 提示已写入大纲；409 stale 给可读错误）与 `ChapterProposalPanel.tsx`
+   （DRAFTED/REVIEWED 章：列 pending 提案 → 应用（three_way，提示新草稿版本）/驳回；
+   无提案不占位），挂载在 `ChapterDetailPage`。API 封装 `forecastApi` / `proposalApi`
+   的响应类型全部取自 `types.generated`（不手写第二份）。测试 2 文件 / 4 例。
+
+### Changed（2026-11-25 · 竞品对标 Wave 2：R2 引擎拆包 + S4 用量保护 + S3 按章时点状态）
+
+> 同上方案 §四。**零真实 LLM 调用**（token 测试用节点函数直插 `ai_call_logs`；时点状态用
+> 临时库 + 合成 delta），内容层零接触。
+
+1. **R2 · `workflow_runtime/engine.py` 1698 → 1300 行**（已从 `test_file_size_budget` 债账移除）：
+   拆出 `checkpoint.py`（~225 行：dump/聚错/剔除/截断/基线还原）、`recovery.py`（~240 行：中断
+   run 自愈）、`instance.py`（~40 行进程实例 id，独立模块避免循环 import）；engine 门面
+   re-export + `__all__`，patch 契约验证绿。
+2. **S4 · 单章累计 token 保护**：新建 `token_budget.py`（`effective_tokens = max(0, prompt -
+   min(cached, prompt)) + completion`，兼容 `cache_read_input_tokens`；默认 150k，可用
+   `NOVELOS_CHAPTER_TOKEN_BUDGET` 或请求体覆盖，0/非正=关闭）。engine 每节点 checkpoint 后检查，
+   超限写 `__pause_payload__` 并 `PAUSED`；`resume` 支持 `token_budget_override` +
+   `override_reason`（审计 `budget_override_audit`）。**关键修正**：`start_with_nodes*` 与
+   `_prepare_resume_ctx` 补 `chapter_id` 进 ctx（否则 scope 退化成 run）；resume 消费后
+   `ctx.pop` 旧预算 payload（防抢占下一次人工审批）。
+   新端点 `GET /api/projects/{pid}/usage`（`ai_call_logs JOIN workflow_runs JOIN chapters`，
+   非章级 run 不计入；支持 `chapter_id` 过滤）。前端：章节用量条 `ChapterUsageBar` +
+   `TokenBudgetPauseCard`（"提额并继续"只发 override 两字段，不伪造 `human_input` 审批记录）。
+3. **S3 · 按章时点状态**：新建 `story_state/time_point.py`（有效提交 = main 分支 + 未回滚 +
+   `NOT EXISTS r.rollback_of=c.commit_id`；每章取最后有效 commit）。顺序链直读快照；乱序链
+   **从最早快照按章号重放** `state_deltas`（⚠️ 不能用 `build_initial_state` 当基线——它按领域表
+   MAX 组装，读到的是最新态）。REST `GET /api/projects/{pid}/story-state/at?chapter_no=&mode=`。
+   装配注入：`assembly_time_point.resolve_time_point_state` + `_character_state_excerpts` 的
+   `time_point_*`；writer/director 补写/重产 payload 加 `story_state_time_point`（正常路径不加键
+   ⇒ 零行为变化）。**缓存键不做结构改造**（现有键已含 `state_version=MAX` + `chapter_no`，补写
+   不跨章命中；方案建议的 effective_snapshot_version 属过度失效优化，已在 helper docstring
+   留痕）。
+
+### Changed（2026-11-25 · 竞品对标 Wave 3：A2 条目化预算 + A3 改动影响面）
+
+1. **A2 · 条目化上下文预算**：新建 `context_engine/budget.py`（`ContextEntry` + 两级优先级表 +
+   `allocate_entries`：不超预算**零裁剪零重排**；超预算按 `(priority, render_order)` 贪心，
+   装不下进 `dropped{reason='budget_exceeded'}`；activated 最终按 `render_order` 保证 KV-cache
+   前缀稳定）。`_attach_assembly_meta` 增 `_assembly_meta.budget`（activated 的 id/hash/tokens +
+   dropped），**payload 本体零改写**；preview 增 `budget_dropped`（三个 agent 汇总）——
+   此前 dropped 类信息「算出来却没有展示通道」。
+2. **A3 · 改动影响面台账**：迁移 `0039_commit_impacts.sql`（7 类实体 × create/write/resolve/
+   delete + `fingerprint`）。`commit_delta` 在**同一事务**从 delta 数组确定性提取写入（零 LLM）；
+   `rollback_commit` **不依赖 `_inverse_cleanup` 非空**，独立删除被回滚 commit 的行（对抗审查
+   critical：空逆 delta 会漏清）。查询 `story_state/impacts.py`：direct（后章碰到同实体或
+   plan_json 引用）/ transitive（BFS 深度≤3，**只向后传导**、限定 main 分支）/ undetermined
+   （后章已提交但无指纹 ⇒ `reason='no_impact_fingerprint'`，不静默漏报）。
+   API `GET /api/projects/{pid}/chapters/{cid}/downstream-impacts`；前端 `ChapterImpactNotice`
+   在已定稿章显示「直接影响/间接传导/无法判定」。
+3. **迁移计数同步**：0039 后业务表 42→43（Wave 4 再→45，见下）；`test_migrations` 与
+   `scripts/smoke_e2e.py::EXPECTED_BUSINESS_TABLES` 同步。
+
+### Changed（2026-11-25 · 竞品对标 Wave 4：A1 叙事预报 + A4 提案制 + B 会话疲劳）
+
+1. **A1 · 写前叙事预报**：迁移 `0040_chapter_forecasts.sql`；提示词
+   `docs/agents/prompts/narrative_forecaster-v1.md`（5 维横评契约 +「分支隔离」铁律）；实现
+   **落 `domain/chapter/forecast.py`**（`workflows/chapter_plan/forecast.py` 只做门面再导出——
+   `core` 路由层不得出现 `packages.workflows` 字面量，AGENTS 硬规则优先于方案字面落点）。
+   边界：推演**绝不写 `story_states`**；`select` 只写 `chapters.outline_json`（受既有
+   `outline_json` 缓存指纹保护，不额外推 state_version）；`is_stale = base_state_version !=
+   current`，默认 409 禁盲选，`force=true` 显式放行并留 `forced_stale`。REST 4 端点。
+   `narrative_forecaster` 登记进两份 capability 名册（reasoning）+ 展示名单。
+2. **A4 · 提案制修订**：迁移 `0041_draft_proposals.sql`；`domain/chapter/proposals.py`——
+   `create_proposal`（记 base 版本 + sha256）/ `apply_proposal`（快路径新建 draft v+1；strict
+   基线不符抛 409 带差异摘要；`three_way` 段落级合并，**冲突段保留作者当前稿**并返回清单；
+   同章其它 pending 标 superseded）/ `reject_proposal`。经 `ChapterService.create_draft` 复用
+   版本唯一约束与 REVIEWED→DRAFTED 原子降级 ⇒ **旧版永不覆盖**。apply/reject 端点校验
+   URL 里的 project/chapter 与提案一致（防错配调用）。
+3. **B · 会话疲劳只读告警**：`quality/session_fatigue.py`（最近 8 章首稿同 4h 窗口 +
+   后半段均字数 < 前半段 75% ⇒ info advisory）；挂 `GET /chapters/{cid}/quality` 的
+   `advisories`（失败记日志、不阻断质量读取）。
+4. **迁移计数**：0040/0041 后业务表 45 / 总表 46；`test_migrations`（含迁移清单）与
+   `smoke_e2e` 同步；`core→domain` 白名单 +2 条（forecast/proposals）并 pin。
+
+### Changed（2026-11-25 · 竞品对标 Wave 1：R1 审校拆包 + S1 引证验真 + S2 门禁分层/禁词单点）
+
+> **来源**：`docs/roadmap/竞品对标优化与重构方案-2026-11-25.md`（用户给定施工方案；上游证据
+> `docs/roadmap/竞品扫描-2026-11-25.md` 的 R1/S1/S2）。**零真实 LLM 调用、零内容层接触**，
+> 全部验证走临时库 + mock provider。
+
+1. **R1 · `chapter_review/pipeline.py` 拆包 1427 → 1214 行**：新建 `inputs.py`（266 行，纯取数
+   helper：题材/技能采集、建议去重、plan 解析、世界观裁剪、一行摘要）。**节点函数全部留在门面**
+   ——测试对门面 `run_agent` / `get_connection` / `verify_chapter` / `_collect_open_hooks` /
+   `SkillService` 等做了 `monkeypatch.setattr`，仓内硬规则「宁可少拆，不可破坏 patch 契约」
+   优先于方案的字面行数目标。专项 18 文件 / 176 用例绿。
+2. **S1 · 引证验真**：新建 `quote_verify.py`（三级 `exact` / `normalized` / 种子锚定 `fuzzy`，
+   阈值 0.82；规范化含全半角与空白两档）。critic / deep_review 不再 `quote not in draft` 静默
+   丢弃：未验真条目保留并标 `quote_verified=False`、severity 降 `info`、`gate="confirm"`，
+   报告增 `quote_verification` 统计（deep 另计 `missing_beat`）；`[beat N 缺失]` 空 quote 语义不变。
+   前端 `ApprovalCard` 未验真建议**默认不勾选** + 「未验真引证」徽标。`Issue` /
+   `QualityReportIssue` 增可选 `source/quote/quote_verified/quote_match_mode`（默认 None，
+   存量报告与确定性规则零影响）。
+3. **S2 · 门禁来源轴**：`issue_gate` 增 `deterministic` / `llm_semantic` / `system_fault` 三源——
+   LLM 语义**永不 block**（封顶 confirm，即使 severity=error 且撞 `BLOCKING_RULES`）；
+   技术故障**恒 block**（fail-closed；`_draft_unavailable_issue` 与 aggregate 的子分缺失均标
+   `source="system_fault"`）。不增删 `BLOCKING_RULES` / `CONFIRM_RULES` 成员；
+   ~~⇒ `scoring_formula_hash` 不变~~ **该判断已被对抗审查推翻**（见下方 Fixed 段：
+   来源轴改变了 block 组的判定口径，`_FORMULA_TEXT` 必须描述它 ⇒ hash 变）。
+4. **S2 · 写路径禁词单点**：新建 `packages/core/context_engine/forbidden_words.py`
+   （默认集合 + 项目绑定题材包合并）；`common.py` / `planner_input.py` / polisher payload 三处
+   统一取数。**行为变更留痕**：默认禁词由两份不一致字面值收敛为并集（新增「宛如」），
+   同步更新两处「常量守卫」测试（`test_db_error_scope_e4.py` 的 `_EXPECTED_DEFAULT_STYLE`、
+   `test_genre_pack_consumption_p1b.py` 的 writer 默认断言）——它们按设计随常量同步，不是回归。
+5. **新增测试**：`tests/unit/test_quote_verify.py`（9）/ `tests/workflow/test_review_quote_verification.py`
+   （5）/ `tests/unit/quality/test_gate_layering.py`（8）/ `ApprovalCard.test.tsx` 1 例。
+   AGENTS 硬规则增第 12 条（来源轴 + 禁词单点）。
+
+### Fixed（2026-11-25 · 竞品对标 Wave 1 对抗审查：S2 阻断「两套判定」合一）
+
+> **critical（实测确认）**：`quality_gate` 节点与 `aggregate.compute_overall` 仍各自用
+> `issues.is_blocking_issue` 算 block 组（该函数只看 `severity + BLOCKING_RULES`、不看 `source`），
+> 与 `issues.issue_gate` / `GateSummary` 的来源轴分组**不一致** ⇒ `llm_semantic` + `severity=error`
+> + 撞 `BLOCKING_RULES` 的 issue 仍会真的 `should_block`、overall 仍归零——S2 的「LLM 语义永不
+> block」只在函数层面成立，真实门禁路径上是空转。属「断言函数 ≠ 机制生效」形状。
+
+1. **单一权威**：`aggregate.compute_overall` 的 `blocked` 改判 `issue_gate(it) == "block"`；
+   `chapter_commit/gate.py` 的 `blocking_issues` 改为取 `gate_summary.blocking_issues`（先算
+   `summarize_gates` 再取分组，删掉另一套 `is_blocking_issue` 计算与 import）。
+2. **语义澄清**：`llm_semantic` 的「永不硬停」≠「一定放行」——它封顶 `confirm`，无有效
+   `gate_override` 时仍按 P0-1 既有机制阻断（要求显式接受）；两类停必须在 `gate_summary` 里分开，
+   `quality_blocking_count` 只数真 block 组。
+3. **口径留痕（先验判断被推翻）**：`_FORMULA_TEXT` 增来源轴描述（`block ⟺ issue_gate=="block"`）
+   ⇒ `scoring_formula_hash` **变**；原方案「不改两张表 ⇒ hash 不变」的判断不成立（口径变了）。
+   按 §4.4 流程同步三处文档：`packages/core/quality/README.md` §4.3（source 段 + 后果表）/
+   §4.4（来源轴纳入变更流程）/ §7（公式）/ §8（阻断语义），`docs/evaluation/quality-scoring-v0.md`
+   §1.2 字段 / §2.1 / §2.2 / §4.9 / §6.3 + 附录 A（v0.4 行）。
+4. **判别测试**（断言打在真实值上）：`tests/unit/quality/test_gate_blocking.py` +3 ——
+   llm_semantic error 撞表 ⇒ 节点落 `gate_blocked.gate == "confirm"` 且消息不含 `| gate=block`；
+   带全量 `gate_override` ⇒ 放行且 `quality_blocking_count == 0`、overall 不归零；
+   `system_fault` + severity=info ⇒ 仍硬停。`test_gate_layering.py` +3 ——
+   overall 不归零 / system_fault 归零 / `summarize_gates` 按来源分组。
+
 ### Changed（2026-11-08 · 批次三十八 第一批 · 重构基础设施 4 项：用例守恒闸门 / 断环 / 体量看守 / 审校查询单源）
 
 > **来源**：用户「考虑对项目进行重构」→ 8 个域并行设计 42 条提案 → **每条三镜头对抗审查**

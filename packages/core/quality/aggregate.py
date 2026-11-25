@@ -16,9 +16,10 @@ overall = round((plot + character + continuity + style + pacing + foreshadowing 
 
 规则：
 
-1. blocking error（``issues.is_blocking_issue``）⇒ overall = 0；
-   informational error（severity=="error" 但 rule_id 不在阻断白名单）只进 issues 列表，
-   不压死 overall（V3.9 批次 3.1「悬崖聚合改造」）。
+1. blocking（``issue_gate(issue) == "block"``：来源为 ``system_fault``，或确定性规则的
+   severity=="error" 且 rule_id 在阻断白名单）⇒ overall = 0；
+   informational error（severity=="error" 但规则不在白名单、来源不是 system_fault）只进
+   issues 列表，不压死 overall（V3.9 批次 3.1「悬崖聚合改造」；2026-11-25 S2 增来源轴）。
 2. **confirm** issue（2026-09-18 P0-1：``rule_id ∈ CONFIRM_RULES``，或该条自带
    ``gate=="confirm"`` 的单条上修）⇒ overall **不变**；其后果由 quality_gate 承担
    （必须显式接受才放行），并汇总进 :class:`GateSummary`。
@@ -41,7 +42,6 @@ from typing import Any, Optional
 
 from .issues import (
     Issue,
-    is_blocking_issue,
     issue_gate,
     make_issue,
     severity_config_fingerprint,
@@ -74,7 +74,9 @@ SUBSCORE_NAMES: tuple[str, ...] = tuple(WEIGHTS.keys())
 _FORMULA_TEXT: str = (
     "overall = round((plot + character + continuity + style + pacing + "
     "foreshadowing + ai_trace) / 7); "
-    "blocking error (severity=='error' AND rule_id IN BLOCKING_RULES) => overall = 0; "
+    "blocking = issue_gate(issue) == 'block' <=> (source == 'system_fault') OR "
+    "(source != 'llm_semantic' AND severity == 'error' AND rule_id IN BLOCKING_RULES); "
+    "blocking => overall = 0; "
     "informational error => issues only; "
     "confirm gate (rule_id IN CONFIRM_RULES OR the issue itself carries gate='confirm') "
     "=> issues only, overall unchanged "
@@ -219,14 +221,20 @@ def compute_overall(
                 category=name,  # type: ignore[arg-type]
                 rule_id="scoring_missing_subscore",
                 message=f"{name} 子分缺失",
+                # 2026-11-25 S2：子分缺失 = 评分管线故障（不可检），来源轴
+                # system_fault ⇒ issue_gate 恒 block（快通道也不例外）。
+                source="system_fault",
             )
         )
 
     # 2) blocking error 阻断（V3.9 批次 3.1：error 分 blocking / informational 两组）
-    # blocking 组 = severity=="error" 且 rule_id ∈ BLOCKING_RULES（结构性损坏 / 合规红线 /
-    # 评分缺失，见 issues.BLOCKING_RULES 注释）；informational error 仅进 issues 列表，
-    # 不把 overall 归零。
-    blocked = any(is_blocking_issue(it) for it in issues)
+    # blocking 组 = **issue_gate 判为 block 的那组**（2026-11-25 S2 起唯一权威）：
+    #   - 确定性规则：severity=="error" 且 rule_id ∈ BLOCKING_RULES（结构性损坏 / 合规红线）；
+    #   - LLM 语义：`is_blocking_issue` 恒 False、`issue_gate` 封顶 confirm ⇒ 不归零；
+    #   - system_fault（不可检 / 不可解析）：恒 block ⇒ 归零（fail-closed）。
+    # 此前这里用 `is_blocking_issue` 另算一套，与 GateSummary 的来源轴分组不一致
+    # ⇒ LLM 语义 error 会从 overall 归零这条后门硬停。
+    blocked = any(issue_gate(it) == "block" for it in issues)
 
     if blocked or missing:
         return 0, issues

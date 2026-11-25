@@ -77,6 +77,12 @@ class StoryStateService:
     def diff_versions(self, project_id, version_a, version_b, *, branch_id=None) -> dict:
         return queries.diff_versions(self, project_id, version_a, version_b, branch_id=branch_id)
 
+    def get_state_at_chapter(self, project_id: str, chapter_no: int, *, mode: str = "after") -> dict:
+        """S3（2026-11-25）：第 ``chapter_no`` 章的时点状态（after / before）。"""
+        from .time_point import get_state_at_chapter
+
+        return get_state_at_chapter(self.db_path, project_id, chapter_no, mode=mode)
+
     # -------------------------------------------------------------- commits
     def init_genesis(self, project_id: str, chapter_id: str) -> dict:
         return commits.init_genesis(self, project_id, chapter_id)

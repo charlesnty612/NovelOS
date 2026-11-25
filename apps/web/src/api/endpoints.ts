@@ -2,6 +2,16 @@
 
 import { api } from './client';
 import { coerceJson } from './client';
+// ProjectUsage 只由 `routers/usage.py` 生成（types.ts 手写面未重导出，避免再撑大 1912 行债账文件）。
+import type { ProjectUsage } from './types.generated';
+// A3（2026-11-25）：影响面响应同样走 codegen 类型（不手写第二份）。
+import type { DownstreamImpactsResponse } from './types.generated';
+import type {
+  ForecastResponse,
+  ForecastSelectResponse,
+  ProposalApplyResponse,
+  ProposalResponse,
+} from './types.generated';
 import type {
   Agent,
   AiCallLogDetail,
@@ -258,6 +268,9 @@ export const volumesApi = {
 };
 
 // -------------------------------------------------------------- state / commits / health
+// A3（2026-11-25）：改动影响面（commit_impacts 0039）。响应类型**由 codegen 产出**
+// （`DownstreamImpactsResponse`，后端 `story_state.py` 的同名 response_model），
+// 不在手写面重复建模（「能生成就生成」，见 AGENTS §二 前端类型纪律）。
 export const storyStateApi = {
   /**
    * 取当前 Canonical State（main；传 branch_id 时取分支视角）。
@@ -285,6 +298,12 @@ export const storyStateApi = {
   getBranchState: (pid: string, branchId: string) =>
     api.get<SnapshotResponse>(`/projects/${pid}/state`, { branch_id: branchId }),
 
+  /** 改早期章之前的影响面清单（A3）：commit 时确定性提取、回滚时同事务清除。 */
+  getDownstreamImpacts: (pid: string, chapterId: string) =>
+    api.get<DownstreamImpactsResponse>(
+      `/projects/${pid}/chapters/${chapterId}/downstream-impacts`,
+    ),
+
   /** 该章 observer 抽出的全部状态变更（append-only 历史，按 created_at ASC）。 */
   listDeltas: (pid: string, chapterId: string) =>
     api.get<StateDeltaRow[]>(`/projects/${pid}/chapters/${chapterId}/deltas`),
@@ -296,6 +315,51 @@ export const storyStateApi = {
   /** 两个 state_version 之间的结构化 diff（main 路径；分支视角不支持）。 */
   diff: (pid: string, a: number, b: number) =>
     api.get<StateDiffResponse>(`/projects/${pid}/state/diff`, { a, b }),
+};
+
+// -------------------------------------------------------------- A1 叙事预报 / A4 提案
+// 响应类型全部由 codegen 产出（后端 `routers/forecast.py` / `proposals.py` 的
+// 同名 response_model），不在手写面重复建模（「能生成就生成」）。
+export const forecastApi = {
+  /** 生成一条写前预报（3 分支横评；不写 story_states）。 */
+  generate: (pid: string, cid: string, branchCount = 3) =>
+    api.post<ForecastResponse>(`/projects/${pid}/chapters/${cid}/forecast`, {
+      branch_count: branchCount,
+    }),
+  list: (pid: string, cid: string) =>
+    api.get<ForecastResponse[]>(`/projects/${pid}/chapters/${cid}/forecasts`),
+  get: (pid: string, cid: string, fid: string) =>
+    api.get<ForecastResponse>(`/projects/${pid}/chapters/${cid}/forecast/${fid}`),
+  /** 选支：只写 chapters.outline_json（不推 state_version，受 outline 指纹保护）。 */
+  select: (pid: string, cid: string, fid: string, branchIndex: number, force = false) =>
+    api.post<ForecastSelectResponse>(
+      `/projects/${pid}/chapters/${cid}/forecast/${fid}/select`,
+      { branch_index: branchIndex, force },
+    ),
+};
+
+export const proposalApi = {
+  list: (pid: string, cid: string, status?: string) =>
+    api.get<ProposalResponse[]>(`/projects/${pid}/chapters/${cid}/proposals`, {
+      status,
+    }),
+  create: (
+    pid: string,
+    cid: string,
+    body: { content: string; rationale?: string; source?: string },
+  ) =>
+    api.post<ProposalResponse>(`/projects/${pid}/chapters/${cid}/proposals`, body),
+  /** 应用提案：新建 draft version+1（旧版永不覆盖）；strict 基线不符 409。 */
+  apply: (pid: string, cid: string, proposalId: string, mergeStrategy = 'three_way') =>
+    api.post<ProposalApplyResponse>(
+      `/projects/${pid}/chapters/${cid}/proposals/${proposalId}/apply`,
+      { merge_strategy: mergeStrategy, applied_by: 'user:local:author' },
+    ),
+  reject: (pid: string, cid: string, proposalId: string) =>
+    api.post<ProposalResponse>(
+      `/projects/${pid}/chapters/${cid}/proposals/${proposalId}/reject`,
+      {},
+    ),
 };
 
 /**
@@ -1103,4 +1167,15 @@ export const simulationApi = {
   list: (pid: string) => api.get<SimulationSummary[]>(`/projects/${pid}/simulations`),
   get: (pid: string, simulationId: string) =>
     api.get<SimulationResult>(`/projects/${pid}/simulations/${simulationId}`),
+};
+
+// ---------------------------------------------------------------- 用量（S4 · 2026-11-25）
+// 对应 `packages/core/api/routers/usage.py`。只读聚合，口径 = effective_tokens
+// （``max(0, prompt - cached) + completion``）。非章级 run（project-init 等）不计入。
+export const usageApi = {
+  getProjectUsage: (pid: string, chapterId?: string) =>
+    api.get<ProjectUsage>(
+      `/projects/${pid}/usage`,
+      chapterId ? { chapter_id: chapterId } : undefined,
+    ),
 };

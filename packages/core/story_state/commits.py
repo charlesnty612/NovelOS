@@ -42,6 +42,7 @@ from .exceptions import (
     StateConflictError,
     StateNotFoundError,
 )
+from .impacts import delete_commit_impacts, record_commit_impacts
 from .snapshot import (
     ALL_REBUILD_COLLECTIONS,
     build_initial_state,
@@ -621,6 +622,24 @@ def commit_delta(
                 delta_id=delta_id,
             ) from exc
 
+        # 6.2) A3（2026-11-25）：影响面台账，与 commit 同事务。
+        # 回滚 commit 不记（它是撤销，派生面由下方 inverse 清理删除被回滚 commit 的行）。
+        if _rollback_of is None and delta_row["chapter_id"]:
+            ch_row = conn.execute(
+                "SELECT number FROM chapters WHERE chapter_id = ?",
+                (delta_row["chapter_id"],),
+            ).fetchone()
+            if ch_row is not None:
+                record_commit_impacts(
+                    conn,
+                    project_id=project_id,
+                    commit_id=commit_id,
+                    chapter_id=delta_row["chapter_id"],
+                    chapter_number=int(ch_row["number"]),
+                    delta=delta,
+                    created_at=now,
+                )
+
         # 6.5) 章节状态联动（仅 rollback 触发）：COMMITTED → DRAFTED。
         # 生产实锤：rollback 成功后 chapter.status 不联动回退，导致
         # COMMITTED 章回滚后仍处于 COMMITTED，save_draft 拦截后续改稿。
@@ -634,6 +653,10 @@ def commit_delta(
             )
 
         # 7) 逆路径清理（仅 rollback 触发）：与 write_through 同一事务。
+        # A3：回滚必清派生面——**不依赖 _inverse_cleanup 非空**（空逆 delta 同样要清），
+        # 被回滚 commit 的影响面行同事务删除。
+        if _rollback_of is not None:
+            delete_commit_impacts(conn, _rollback_of)
         if _inverse_cleanup:
             apply_inverse_cleanup_to_state(new_state, _inverse_cleanup)
             # B-4（2026-11-08）：章节摘要是「已发生剧情」的派生面。回滚后该章原剧情

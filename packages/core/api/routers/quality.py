@@ -106,7 +106,34 @@ def get_chapter_quality(chapter_id: str, request: Request) -> dict:
             status_code=404,
             detail=f"chapter {chapter_id!r} has no quality report yet",
         )
-    return _attach_judge(row)
+    row = _attach_judge(row)
+    # B 级（2026-11-25）：会话疲劳只读 advisory（纯本地统计，零 LLM）。
+    # 挂在「章节质量响应」上：作者看报告时顺便看到「最近 8 章首稿在衰减」。
+    # 失败不阻断质量读取（advisory 非关键路径），但记日志不静默。
+    row["advisories"] = _session_advisories(request, chapter_id)
+    return row
+
+
+def _session_advisories(request: Request, chapter_id: str) -> list[dict]:
+    try:
+        from packages.core.db import get_connection
+        from packages.core.quality.session_fatigue import detect_session_fatigue
+
+        conn = get_connection(request.app.state.settings.db_path)
+        try:
+            chapter = conn.execute(
+                "SELECT project_id FROM chapters WHERE chapter_id = ?", (chapter_id,)
+            ).fetchone()
+        finally:
+            conn.close()
+        if chapter is None:
+            return []
+        return detect_session_fatigue(
+            request.app.state.settings.db_path, chapter["project_id"]
+        )
+    except Exception as exc:  # noqa: BLE001 —— advisory 不得阻断质量报告读取
+        log.warning("session_fatigue advisory failed for %s: %s", chapter_id, exc)
+        return []
 
 
 @router.post(

@@ -3,6 +3,63 @@
 > 本文件是跨会话的项目记忆（方法论 `06-工程记忆` 的约定区+坑区载体）。
 > 时间线/闭环留痕在 CHANGELOG 与 docs/roadmap/；一致性矩阵见文末。
 > 规则宁少勿滥，每条挂实证依据；被修掉的坑要标注，不做防御性考古。
+>
+> **⚠️ 新接手者先读 [`CLAUDE.md`](CLAUDE.md)**（约 200 行的上手索引：常用命令 / 架构大图 /
+> 改动落点速查 / 12 条硬纪律）。本文件体量大（**580 行 / 约 181 K 字符 / 约 314 KB**）且是
+> **台账形态**（含大量带日期的历史核销行），按需检索而非通读；两者冲突时以本文件为准。
+> 最快的入口是下面的 **§〇 上手速查**。
+
+## 〇、上手速查（新会话 30 秒读完；细节在下文各节）
+
+**项目形态**：Python 3.11+ / FastAPI 后端 + React18+TS+Vite 前端 + SQLite 单库，前后端同仓；
+后端托管前端构建产物。当前版本 **3.10.1**，迁移 **0001~0041**，业务表 **45**（含 `_migrations` 46）。
+
+**必用解释器**：一律 `.venv/Scripts/python.exe`（系统 `python` 的 editable 元数据缺失 ⇒ 版本读成
+`dev` ⇒ 契约测试假红）。Windows / Git Bash 环境。
+
+```bash
+uv sync --extra dev            # 依赖（勿裸 uv sync，会剪掉 ruff / pytest-xdist）
+.venv/Scripts/python.exe scripts/migrate.py   # 迁移
+.venv/Scripts/python.exe -m packages.core.api.main   # 后端 127.0.0.1:18081（勿改，vite 代理硬编码）
+cd apps/web && npm run dev     # 前端 vite dev
+```
+
+**改完必跑**（顺序有意义：codegen 必须在全量 pytest 之前）：
+
+```bash
+.venv/Scripts/python.exe scripts/export_openapi.py --check   # 契约漂移检查（漂移 exit 1）
+.venv/Scripts/python.exe -m ruff check packages scripts tests   # lint
+.venv/Scripts/python.exe -m pytest -n 20 -q                  # 全量（约 3~4 分钟；basetemp 必须在仓外）
+cd apps/web && npx tsc -b && npx vitest run && npm run build
+.venv/Scripts/python.exe tests/mutation_specs/run_spec.py --all --precheck   # 只读预检，0.2s，每批必跑
+.venv/Scripts/python.exe scripts/check_test_inventory.py     # 用例清单守恒（增删测试须 --update --reason）
+```
+
+**目录地图**
+
+```
+packages/core/        机制层（api / workflow_runtime / agent_runtime / model_router / context_engine / quality …）
+packages/domain/      领域服务（project / chapter / character / ledger / plot …）
+packages/workflows/   工作流组装（chapter_plan / write / review / commit / project_init …）——只有这里能 import 上层
+apps/web/             React 前端（src/api/types.ts 是手写面 + 从 types.generated.ts 重导出）
+database/migrations/  唯一 DDL 来源（只加不改）
+docs/agents/prompts/  提示词源文件（改内容必须新建 <agent>-vN.md，不得原地改）
+tests/                unit / api / integration / workflow / evals / mutation_specs（后者是变异清单，不产生用例）
+```
+
+**最容易踩的 5 条**（每条都有测试看守，违反会红）：
+
+1. **内容层零接触**：仓内既有书籍项目全是测试数据，不得改正文 / 续写 / 重生成 / 为好看做迁移；
+   需要读正文的验证一律用**临时库 + 合成夹具**。
+2. **改软件时禁真实 LLM 调用**（不烧额度）：验证走 mock provider / 单测 / `scripts/smoke_e2e.py`。
+3. **闸门前后的树指纹必须逐位一致**：`python scripts/tree_fingerprint.py` 前后各一次；
+   `--basetemp` 必须在**仓外**（`tests/conftest.py` 已强制，仓内直接 `UsageError`）。
+4. **单文件 ≤ 1500 行**（`tests/unit/test_file_size_budget.py`，只减债账）；拆前先 grep
+   `monkeypatch.setattr(<模块>`——被测试打点的名字不能迁走。
+5. **缓存键纪律**：凡进 payload 的装配输入必须进缓存键，**且**写该输入的路径必须推
+   `story_states.state_version`——两条缺一即脏命中（本仓复发最多的缺陷形状）。
+
+**每次迭代必须追加 `CHANGELOG.md` 条目**（格式见该文件头部）；发版另见 §四「版本纪律」。
 
 ## 一、定位与受众
 
@@ -40,7 +97,7 @@ packages/core/     机制层：api(routers) / agent_runtime / context_engine / g
 packages/domain/   领域服务：project / chapter / character / world / plot / ledger / volume / knowledge / reference …（⚠️ **`hooks/` 是 1 行空壳**，真实 hooks 实现在 `domain/ledger/service.py`；2026-10-23 复算订正）
 packages/workflows/ 工作流组装：chapter_plan/write/review/commit + deconstruct_book 等
                    （只有这里能 import 上层；core 不得 import workflows——有专门测试看守）
-database/migrations/ 唯一 DDL 来源（0001~0034；表数口径：业务表 42 / 含 _migrations 43（**不含 chapter_fts 等 FTS5 虚拟表族 6 表**，sqlite_master 直数为 49））
+database/migrations/ 唯一 DDL 来源（0001~0041（2026-11-25 复数为 41 个 .sql）；表数口径：业务表 45 / 含 _migrations 46（**不含 chapter_fts 等 FTS5 虚拟表族 6 表**，sqlite_master 直数为 52）；⚠️ **迁移数 ≠ 表数**——0034~0038 为 ALTER/索引、不增表；0039/0040/0041 各加 1 张业务表（commit_impacts / chapter_forecasts / draft_proposals））
 docs/state-model/schemas/  运行时依赖的 JSON Schema（genre-pack v1.x / state-delta 等）
 ```
 
@@ -167,6 +224,20 @@ docs/state-model/schemas/  运行时依赖的 JSON Schema（genre-pack v1.x / st
     判别：`tests/unit/test_check_content_repo_guard.py`（零交集 ⇒ 巡检 exit 2 /
     清理拒绝 / 事故场景复现 / 部分交集仍照常判 / `--force-all-dangling` 放行）。
 
+12. **门禁来源轴（2026-11-25 S2，竞品对标 Wave 1）**：`quality/issues.py::issue_gate`
+    在 severity / 白名单之外增**来源轴** `source`（`deterministic` / `llm_semantic` /
+    `system_fault`）——
+    - **LLM 语义判定永不 `block`**：最高封顶 `confirm`（即使上游误填 `severity="error"`
+      且 `rule_id` 撞 `BLOCKING_RULES`；判不准的亮红只会制造假阻断）；
+    - **技术故障恒 `block`**：草稿不可读 / 子分缺失 / parser 崩溃等「判定不可用」一律
+      fail-closed，快通道（`fast_mode=True`）也不例外——不可检 ≠ 合格；
+    - 存量 issue 无 `source` 字段 ⇒ 按 `deterministic` 处理（旧报告零行为变化）。
+    新增 LLM 判定接 `Issue` 时必须显式标来源，否则按确定性规则走。
+    判别：`tests/unit/quality/test_gate_layering.py`（8 例）+ 既有
+    `tests/unit/quality/test_draft_unavailable_fail_closed.py`（16 例）。
+    同批**写路径禁词收单点** `packages/core/context_engine/forbidden_words.py`：
+    默认 ∪ 项目绑定题材包，初稿 / 润色 / 改稿拿到同一份清单（此前三处字面值互不相同）。
+
 ## 三、协作与审查工作流（AI 协作项目）
 
 继承方法论 `~/.agents/methodology/`（三条元规则凌驾一切）：
@@ -250,25 +321,49 @@ docs/state-model/schemas/  运行时依赖的 JSON Schema（genre-pack v1.x / st
 ## 四、命令与流程
 
 ```bash
-python scripts/tree_fingerprint.py   # 源码树指纹（闸门前后各跑一次，逐位一致才算数）
-python scripts/migrate.py            # 迁移（新库全链 0001~0034）
-python -m ruff check packages scripts tests   # lint（测试文件豁免 E501）
-python -m pytest -n 20 -q            # 全量（**按核数取 `min(核数/2, 20)`**：本机 32 逻辑核实测 `-n 4` 7:34 → `-n 12` 4:09 → **`-n 20` 2:55**，用例数逐位相同 3892/1/1；xdist 需在 venv）
+# ⚠️ 本机裸 `python` = C:\Program Files\Python311\python.exe（**没有 ruff / pytest**）
+#    ⇒ 下面前两条必须写 `.venv/Scripts/python.exe`，否则报 "No module named ruff"（2026-11-18 实测）
+.venv/Scripts/python.exe scripts/tree_fingerprint.py   # 源码树指纹（闸门前后各跑一次，逐位一致才算数）
+.venv/Scripts/python.exe scripts/migrate.py            # 迁移（新库全链 0001~0041）
+.venv/Scripts/python.exe -m ruff check packages scripts tests   # lint（测试文件豁免 E501）
+.venv/Scripts/python.exe -m pytest -n 20 -q            # 全量（**按核数取 `min(核数/2, 20)`**：本机 32 逻辑核实测 `-n 4` 7:34 → `-n 12` 4:09 → **`-n 20` 2:55**，用例数逐位相同 3892/1/1；xdist 需在 venv）
 .venv/Scripts/python.exe scripts/mutation_harness.py --root D:\zcodeproject\.osdev_mut_<ts> --confirm   # 突变验证（**21 条**硬编码变异，2026-10-15 批次（三）建、（四）扩到 13、批次（五）扩到 21，⚠️ 会临时改源码 ⇒ **禁与任何读/写源码的操作并发**，含 git add/commit；**`--root` 必须给仓外副本根**，指向活树 `D:\zcodeproject\NovelOS` 或其子目录一律拒绝）
 # ↑ 退出码表（`scripts/mutation_harness.py`）：**rc=0**＝全部突变被捕获且无中止｜**rc=1**＝**三义**：① 突变存活或有中止（`:656`）② 参数值无效被拒（`--confirm=` 空串，`:587-591`）③ 目标根缺失或指向活树被硬拒、全条 `[ABORT]`（`:104-115`）｜④ `--root=` 空串/纯空白 ⇒ 目标根＝CWD（当前工作目录）⇒ 可能落到任意树，**这是缺陷，待修（A-1）**｜**rc=2**＝参数用法错（缺 `--root`/`--confirm` 或未知参数，argparse，`:585`）
 .venv/Scripts/python.exe tests/mutation_specs/run_spec.py --all --changed --precheck   # **每批收尾档①（仍必跑）**：只读预检本批改动命中的突变（锚点==1 / 目标与测试文件存在 / replacement 真变了）——实测 **0.2 秒**，顺带挡住「锚点写错 / 目标文件不存在」；**不临时改源码** ⇒ 无并发风险
 .venv/Scripts/python.exe tests/mutation_specs/run_spec.py --all --changed             # **每批收尾档②（改为可选）**：增量突变（典型 20~40 条 × ~2s ≈ **1~3 分钟**）——⚠️ 会**临时改源码** ⇒ **禁与任何读/写源码的操作并发**，含 git add/commit；**新规格不再强制新增**（见 §三 第 7 条）⇒ 本档按需跑
-.venv/Scripts/python.exe tests/mutation_specs/run_spec.py --all                      # **发版前档③（2026-10-23 晚已降级为非阻塞）**：全量（**476 条**；**串行** ≈ 53min）——**只在发版/周期性跑，不进提交路径**；失败**拦发版不拦提交**，日常用档② `--changed`。⚠️ **`--jobs N` 并发档位已降级为「降噪参考」**：会造假 CAUGHT / 判定不可复现 / 归因错配 ⇒ **退出码恒为 3**（除非显式 `--accept-concurrent`）⇒ **不得作为闸门结论**
+.venv/Scripts/python.exe tests/mutation_specs/run_spec.py --all                      # **发版前档③（2026-10-23 晚已降级为非阻塞）**：全量（**492 条 / 93 规格文件**；**串行** ≈ 53min）——**只在发版/周期性跑，不进提交路径**；失败**拦发版不拦提交**，日常用档② `--changed`。⚠️ **`--jobs N` 并发档位已降级为「降噪参考」**：会造假 CAUGHT / 判定不可复现 / 归因错配 ⇒ **退出码恒为 3**（除非显式 `--accept-concurrent`）⇒ **不得作为闸门结论**
+.venv/Scripts/python.exe scripts/check_test_inventory.py   # **用例清单守恒闸门**（批次三十八 INV；两层口径 = 总数 + 逐文件计数；快照 tests/test_inventory_snapshot.json）。实测 2026-11-25：`[一致] pytest 4344 条 / vitest 941 条`（vitest 实跑 955，脚本口径按 `it(` 计数，两者历史性差异属已知口径差）。增删测试必须 `--update --reason <理由>`，理由进 `change_log`
+.venv/Scripts/python.exe scripts/export_openapi.py --check   # 契约漂移检查（漂移 exit 1；**REQ 是「跑全量 pytest 之前先跑它」**——否则 test_openapi_contract 必红，那轮结论作废）
 .venv/Scripts/python.exe scripts/check_thinking_modes_consistency.py   # 思考档 8 档前后端一致性看守（2026-10-25 建；pytest 侧 tests/unit/test_check_thinking_modes_consistency.py 同看守；改 THINKING_MODES / THINKING_OPTIONS 任一侧必须同改另一侧，脚本静态解析、解析失败 exit 2 不假绿）
-cd apps/web && npx tsc -b && npx vitest run && npm run build
-python scripts/export_openapi.py && python scripts/gen_frontend_types.py   # schema 漂移后 regen（必须用项目 .venv 解释器跑；系统 python 因 editable 元数据缺失会把 version 读成 `dev`，误判为 schema 漂移——2026-09-27 dev-b 实证）
-python scripts/smoke_e2e.py          # 端到端（临时库+独立端口，自动清理）
-python scripts/check_state_sync.py --db data/novelos.db   # 快照↔集合漂移核查（只读）
+cd apps/web && npx tsc -b && npx vitest run && npm run build   # 前端三连（`npm run test` = vitest run，`npm run build` = tsc -b && vite build）
+.venv/Scripts/python.exe scripts/export_openapi.py && .venv/Scripts/python.exe scripts/gen_frontend_types.py   # schema 漂移后 regen（**必须**用项目 .venv 解释器跑；系统 python 因 editable 元数据缺失会把 version 读成 `dev`，误判为 schema 漂移——2026-09-27 dev-b 实证。`cd apps/web && npm run gen:types` 是同一动作的 npm 包装，注意它内部写的是裸 `python`）
+.venv/Scripts/python.exe scripts/smoke_e2e.py          # 端到端（临时库+独立端口+mock provider，自动清理）
+.venv/Scripts/python.exe scripts/check_state_sync.py --db data/novelos.db   # 快照↔集合漂移核查（只读；`SYNC OK` 只表示实体集合一致，**不校验内容**）
 ```
 
-版本纪律（方法论 05）：**pyproject 为单源**，`main.py` 经 importlib 读取，`/api/health` 对外报它，**前端侧栏的版本号也从 `/api/health` 读**（2026-10-22 批次十八改：此前 `Layout.tsx` 写死 `NovelOS v3.9.0` 常量 ⇒ 那是**第 5 处**要同步的副本，且原测试断言的是那个常量本身 ⇒ **自指断言**（AGENTS 坑区「自指断言恒真」同族）⇒ 改为动态读后，发版只需改 pyproject 一处）；`apps/web/package.json` 随发版对齐；`apps/web/package-lock.json` 一并对齐（2026-09-30 补登记，此前未入纪律）；`.claude-plugin/plugin.json` 的 `novelosVersion` 一并对齐（2026-10-22 补登记，此前漏了第 5 处）；`skills/novelos/SKILL.md` 的 `metadata.novelosVersion` 一并对齐（**2026-10-22 批次十九补登记 = 第 6 处**：此前它静默停在 `3.9.0` 而 app 已 `3.10.0`，因为 `check_skill_package.py` 只校 `metadata.version`（skill 包自身版本，另一条线）而从不看这个键 ⇒ 已加 `check_app_version_consistency` **六条**检查（web-package-json / web-package-lock / uv-lock / SKILL.md / 两份插件清单）+ `--selftest` 变异 **M1–M12** 看守（2026-10-23 对抗审查 A 指出 web 三处**没进 selftest** ⇒ CI 只跑 selftest ⇒ 新看守「跑而不验」⇒ 已补 **M9–M12** 覆盖 web 三处的全部 4 个版本值 + uv.lock，并加 pytest 守卫 `test_selftest_covers_the_web_version_checks`；实测把 M9 变异改成空操作 ⇒ selftest exit 1 + pytest 红（`1 failed, 3 passed`）⇒ 变异有效）；uv.lock 升版后 `uv lock`；改 pyproject 后必须 `uv sync --extra dev` 刷新 editable 元数据（否则 `/api/health` 报旧版）；发版前「版本一致」核对（现为**六处**：pyproject / package.json / package-lock.json / uv.lock / plugin.json / skills/novelos/SKILL.md 的 `metadata.novelosVersion`）。**发版动作清单**（2026-10-22 批次十八实测补全，此前纪律里缺这**三**步）：① CHANGELOG 的 `## [Unreleased]` 归档为 `## [X.Y.Z] - 日期`（文件头部早就写着这条，**40 天没执行**）；② **打轻量 tag**（判据 = **「该版本号已对齐 + CHANGELOG 版本段已写好」之后**那个 commit，照 v3.5.0 既有惯例；⚠️ 「同窗发版」的两个版本**同点打 tag**，如 v3.7.0/v3.8.0 都在 `f3a994c`——因为 `version = "3.7.0"` 全历史 0 命中，pyproject 从 3.6.0 **直接跳到 3.8.0**；⚠️ 全仓 tag 类型**混合**（7 annotated / 16 轻量），**新 tag 一律轻量**，历史 tag 不回改）；③ **把 tag 推到远端**（⚠️ **本批实测发现：本地 23 个 tag 一个都没推过 ⇒ 远端零 tag** ⇒ clone 的人看不到任何历史版本标记。⇒ 推之前逐个验证 tag 指向的 commit 在 `origin/master` **可达**（`merge-base --is-ancestor`，本次 23/23）⇒ 推送不会产生孤立 tag。⚠️ **2026-10-23 复测订正：本句前半已过期**——远端现已有全部 **24** 个 tag、与本地**逐位一致**（含 v3.10.0）；2026-10-24 复测：v3.10.1 已打已推，本地/远端 24/24 逐位一致；「远端零 tag」只描述 2026-10-22 批次十八**之前**的状态。§六 矩阵里已是订正后口径，**两处不一致，本句以本括注为准**）。⚠️ **发版纪律此前 40 天没执行**（CHANGELOG 的 `## [Unreleased]` 堆了 3423 行、版本停在 3.9.0，而文件头部自己写着该怎么做）⇒ 纪律写在文件里 ≠ 纪律被执行，**须有当次执行的留痕**。
+版本纪律（方法论 05）：**pyproject 为单源**，`main.py` 经 importlib 读取，`/api/health` 对外报它，**前端侧栏的版本号也从 `/api/health` 读**（2026-10-22 批次十八改：此前 `Layout.tsx` 写死 `NovelOS v3.9.0` 常量 ⇒ 那是**第 5 处**要同步的副本，且原测试断言的是那个常量本身 ⇒ **自指断言**（AGENTS 坑区「自指断言恒真」同族）⇒ 改为动态读后，发版只需改 pyproject 一处）；`apps/web/package.json` 随发版对齐；`apps/web/package-lock.json` 一并对齐（2026-09-30 补登记，此前未入纪律）；`.claude-plugin/plugin.json` 的 `novelosVersion` 一并对齐（2026-10-22 补登记，此前漏了第 5 处）；`skills/novelos/SKILL.md` 的 `metadata.novelosVersion` 一并对齐（**2026-10-22 批次十九补登记 = 第 6 处**：此前它静默停在 `3.9.0` 而 app 已 `3.10.0`，因为 `check_skill_package.py` 只校 `metadata.version`（skill 包自身版本，另一条线）而从不看这个键 ⇒ 已加 `check_app_version_consistency` **六条**检查（web-package-json / web-package-lock / uv-lock / SKILL.md / 两份插件清单）+ `--selftest` 变异 **M1–M12** 看守（2026-10-23 对抗审查 A 指出 web 三处**没进 selftest** ⇒ CI 只跑 selftest ⇒ 新看守「跑而不验」⇒ 已补 **M9–M12** 覆盖 web 三处的全部 4 个版本值 + uv.lock，并加 pytest 守卫 `test_selftest_covers_the_web_version_checks`；实测把 M9 变异改成空操作 ⇒ selftest exit 1 + pytest 红（`1 failed, 3 passed`）⇒ 变异有效）；uv.lock 升版后 `uv lock`；改 pyproject 后必须 `uv sync --extra dev` 刷新 editable 元数据（否则 `/api/health` 报旧版）；发版前「版本一致」核对（现为**六处**：pyproject / package.json / package-lock.json / uv.lock / plugin.json / skills/novelos/SKILL.md 的 `metadata.novelosVersion`）。**发版动作清单**（2026-10-22 批次十八实测补全，此前纪律里缺这**三**步）：① CHANGELOG 的 `## [Unreleased]` 归档为 `## [X.Y.Z] - 日期`（文件头部早就写着这条，**40 天没执行**）；② **打轻量 tag**（判据 = **「该版本号已对齐 + CHANGELOG 版本段已写好」之后**那个 commit，照 v3.5.0 既有惯例；⚠️ 「同窗发版」的两个版本**同点打 tag**，如 v3.7.0/v3.8.0 都在 `f3a994c`——因为 `version = "3.7.0"` 全历史 0 命中，pyproject 从 3.6.0 **直接跳到 3.8.0**；⚠️ 全仓 tag 类型**混合**（7 annotated / 16 轻量），**新 tag 一律轻量**，历史 tag 不回改）；③ **把 tag 推到远端**（⚠️ **本批实测发现：本地 23 个 tag 一个都没推过 ⇒ 远端零 tag** ⇒ clone 的人看不到任何历史版本标记。⇒ 推之前逐个验证 tag 指向的 commit 在 `origin/master` **可达**（`merge-base --is-ancestor`，本次 23/23）⇒ 推送不会产生孤立 tag。⚠️ **2026-10-23 复测订正：本句前半已过期**——远端现已有全部 **24** 个 tag、与本地**逐位一致**（含 v3.10.0）；2026-10-24 复测：v3.10.1 已打已推，本地/远端 24/24 逐位一致；「远端零 tag」只描述 2026-10-22 批次十八**之前**的状态。**§七 矩阵**里已是订正后口径，**两处不一致，本句以本括注为准**）。⚠️ **发版纪律此前 40 天没执行**（CHANGELOG 的 `## [Unreleased]` 堆了 3423 行、版本停在 3.9.0，而文件头部自己写着该怎么做）⇒ 纪律写在文件里 ≠ 纪律被执行，**须有当次执行的留痕**。
 
-## 五、坑区（症状 → 真因 → 对策）
+## 五、环境变量与安全边界（2026-11-18 补；此前本节缺失）
+
+| 变量 | 作用 | 备注 |
+|---|---|---|
+| `NOVELOS_API_HOST` / `NOVELOS_API_PORT` / `NOVELOS_PORT` | 监听地址 / 端口 | **默认 18081，不要改**——`apps/web/vite.config.ts` 的 `/api` 代理硬编码该端口 |
+| `NOVELOS_DATA_DIR` / `NOVELOS_DB_PATH` | 库与数据目录 | **正库 = `data/novelos.db`**（仓内 `data/` 是唯一允许的落点，`RepoLocalDbPathError` 看守）；不注入时兜底落 `~/.novelos/data` 并打 WARNING |
+| `NOVELOS_SECRETS_FILE` | 密钥文件路径 | 默认仓根 `secrets.json`（**已被 `.gitignore` 的 `secrets*.json*` 屏蔽，不得提交**） |
+| `NOVELOS_QUALITY_GATE` | `enforce` \| `report` | 快通道走 `report` 语义（判定照算、`should_block` 恒假） |
+| `NOVELOS_CONTEXT_BUDGET_ENFORCE` | `1`/`true` | A2 条目化预算**真裁**开关（2026-11-25）。默认关=只留痕；置 1 时按 `(priority, render_order)` 分配删除 dropped 的 payload 顶层键（方案 §5.1 验收 2） |
+| `NOVELOS_PROMPT_SYNC` | 提示词同步策略 | 启动时 `PromptRegistry` 自愈 |
+| `NOVELOS_DISABLED_MODULES` | 禁用插件模块 | — |
+| `NOVELOS_LOG_LEVEL` | 日志级别 | — |
+
+**密钥解析优先级**（`packages/core/secrets_store.py`）：`secrets[<profile_id>]` →
+`secrets[<provider>]` → `secrets[<env_name>]` → `params_json.api_key`（存量兼容）→ 环境变量。
+
+**⚠️ 安全边界（不得引入变化）**：API **无鉴权**（`packages/core/api/` 里没有任何
+`APIKeyHeader` / `HTTPBearer` / OAuth2 中间件），CORS 仅 `allow_origins` 本机 ⇒
+**绝不要把服务暴露到公网**。这是有意为之的单用户本机自用设计，不是待补的缺陷。
+
+## 六、坑区（症状 → 真因 → 对策）
 
 | **全量回归用仓内 basetemp ⇒ 50 条用例集体假红（test_scripts_write_guard / test_restore_db 等）** | 这些用例假定 `tmp_path` 在**仓外**（tmp_path 里的产物不得落进仓库 ⇒ 守卫见仓内临时目录即报「脚本写仓」）；用 `--basetemp=.tmp_xxx` 指到仓内 ⇒ 它们的 tmp_path 全部落仓 ⇒ 集体红。**症状特征：红的全是写守卫/恢复类，业务测试全绿**——与「真回归」在文件分布上完全不同（2026-10-24 批次三十四实测） | 全量回归一律用**仓外** basetemp（如 `%TEMP%/novelos_xxx`）；仓内 basetemp 只许定向小批且用完即删（它还会污染 tree_fingerprint 扫描面，造成「跑测期间树变了」的假象——本批指纹不一致即此因） |
 | 症状 | 真因 | 对策与判别 |
@@ -423,7 +518,7 @@ python scripts/check_state_sync.py --db data/novelos.db   # 快照↔集合漂�
 | **「仓库根 0 个泄漏目录」≠「没有泄漏目录」——排查范围选错就把真问题判成过期**（2026-10-23 Lead 自踩，先验被推翻） | 台账登记「260 个存量泄漏临时目录」⇒ 我查**仓库根** `ls -d tmp*` = 0 ⇒ 判「台账已过期」。**实际泄漏在系统 Temp**：实测 `novelos_*` 共 **447** 个（`novelos_openapi_*` 295 / `novelos_backup*` 40 / 其余 112），其中 `novelos_backup*` 每个含 **`.db` + `.db.enc` 一对**（`backup_db` 的明文工作副本 ⇒ 备份脚本自注「历次失败留下的目录里可能还躺着**含明文 API 密钥的整库**」）⇒ 这是**凭据残留**，不是「垃圾目录」 | **凡是「泄漏 / 残留 / 临时文件」类排查，必须把范围写全**：仓库根 + **系统 Temp** + `%TEMP%` 下本项目前缀 + 工具自己的工作目录（`backup_db` 的 `mkdtemp`、`export_openapi` 的旧实现、`pytest` 的 `basetemp`）⇒ 报数字时**逐前缀列出**，不报总数（总数会掩盖「哪些含凭据」）。⚠️ 更硬的纪律：**残留清理属于不可逆删除 ⇒ 须与「正在跑的任务」串行**（子代理可能正用着某个 Temp 目录）；且**删除前必须先看清名字模式分布**（`novelos_*` 里混着探针 `.py` 与 `novelos_backup*`）。⚠️ 判「某条台账已过期」前，先确认**它当初指的是哪个范围** |
 | **「仓内外」判定不能用字符串比较**——同一目录的**另一种写法**就能绕过守卫（2026-10-23 对抗审查 B 实证） | 守卫 `check_write_path` 用 `Path.resolve()` + `relative_to` 判「待写路径在不在软件仓内」。实测三种绕过：① **`\\?\` 扩展长度前缀**（`\\?\D:\repo\docs\x.db`）——Windows **认**这个写法（文件真落进仓内），而 `resolve()` **不剥前缀** ⇒ `relative_to` 抛 `ValueError` ⇒ 判「仓外」⇒ **放行**；② **UNC 管理共享别名**（`\\localhost\D$\repo\docs\x.db`）——**同一目录的另一种拼写**（实测两种拼写的 `(st_dev, st_ino)` 完全相同）⇒ 字符串比较永远判不出「在仓内」；③ 我第一版修法**自己引入**了一个新洞：`_trim_win_trailing` 用 `partition("\\")` 切分 ⇒ 把 UNC 根 `\\server\share` 压成 `\.\server\share`（**换了一条路径**）⇒ 仓内 UNC 路径反而被判仓外 | **凡是「某个路径是否在某个范围内」的判定，一律按三层口径**：① **规范化后再比**——去扩展长度前缀（`\\?\` / `\\?\UNC\` / `\\.\`）→ `os.path.normpath`（折叠 `..`）→ 裁每个分量的**尾随空格/点**（Win32 打开文件时会裁）→ **大小写不敏感**；② **UNC 根保真**（`\\server\share` 的前两段原样保留，**不得**用 `partition` 切 UNC）；③ 规范化判「在外」时**再按底层身份核一次**——`(st_dev, st_ino)` 与目标/其最近的存在祖先比对（`os.stat`）⇒ 同一目录的别名拼写也认得出来。⚠️ **失败方向必须更严**：裁空的分量按「当前目录」处理。⚠️ 判别力必须**双向自证**：撤掉规范化 ⇒ 绕过用例变红；撤掉身份核 ⇒ 别名用例变红。⚠️ 推论：**凡是「守卫/校验」类代码，攻击面是「同一事实的另一种表示」**——前缀、大小写、尾随空格、`..`、别名路径、UNC、长路径 —— 每一种都要单独问「我比较的是事实，还是表示」 |
 | **清完存量 ≠ 止住泄漏——「一次性残留」与「每次都新增」是两件事**（2026-10-23 Lead 实测） | 清理系统 Temp 时实测到：全量回归**期间** `novelos_openapi_env_*` 的计数在**涨** ⇒ 逐个溯源才找到两个**仍在发生**的源头：① `tests/api/test_spa_hosting.py` 用 `tempfile.mkdtemp(prefix="novelos_openapi_env_")` 造 app 的临时 data 目录、**从不删**（`finally` 只 reset settings）；② `tests/unit/test_backup_db.py` 里那条「**故意**让脚本保留明文副本」的用例——「保留」是**被断言的脚本行为**，不等于「让垃圾堆在系统 Temp」⇒ 测试自己**必须回收**（否则每跑一次回归多一个 `novelos_backup_*`，里面躺着**明文 DB 副本**）。⚠️ 同形的第三处：生产侧 `export_openapi.py` **早已修好**（实测单次 `build_schema()` 泄漏 0）⇒ 那 295 个全是**修复前**的历史存量 ⇒ **只清存量就以为「问题解决了」是错的** | **凡是「残留/泄漏」类问题，处置必须分两问**：① **存量**（现在有多少、哪些含凭据）⇒ 逐前缀列出并分类清理；② **增量**（还在不在长）⇒ **在跑一次真实场景前后做计数差**（本次：跑前 151 → 跑后 153 ⇒ 增量 +2 ⇒ 立刻定位到源头）。⚠️ **计数差法要选对作用域**：扫「全局 Temp 前后差」在 `pytest -n 20` 下会因**别的 worker 同时建目录**而偶发假象 ⇒ 判某个用例是否泄漏，要**只盯它自己建的那一个**（间谍 `mkdtemp` + 断言该路径已消失）。⚠️ 判别必须**双向自证**：撤掉清理 ⇒ 守卫变红；不撤 ⇒ 绿。⚠️ 同族：**ACL 锁死的目录删不掉**（`icacls`/`takeown` 均「拒绝访问」⇒ 需管理员；`mavis-trash` 走 VB `DeleteDirectory` 需**先枚举** ⇒ 枚举被拒 ⇒ 报「This function is not supported on this system」）⇒ 报「清理完成」时**必须区分「已删」与「删不掉」**，后者要留痕 + 给出管理员处置步骤 |
-| **并发跑突变验证 ⇒ 闸门自己虚报绿（一条「只改注释、单独必然 SURVIVED」的突变被报成 CAUGHT）**（2026-10-23 对抗审查 B 第二轮复审实证，major） | `run_spec.py --jobs N` 的分片只保证「**同一目标源文件**」不并发，**不保证**「被测文件 `import` 的**其它**源文件」不被另一个 worker 临时改坏 ⇒ **污染源不是「两条突变共用同一测试文件」，而是「被 import 的别的源文件」**（实测**测试文件不同**照样中招 ⇒ **按测试文件分片修不好**）。⇒ 同一污染在**两个方向**上都失真：**反方向产出「假 CAUGHT」= 虚报绿**（实测 NOOP-1（只改注释、单独必 SURVIVED）与并发突变同跑时 **8/8 轮被报 CAUGHT**）；**正方向产出 INVALID 噪声**（首轮 `SKILL-KEY-1`）。且**判定不可复现**（同一输入一次 SURVIVED、一次 CAUGHT）、**归因错配**（真实规格 15 条上错配 3/15） | **闸门一律串行**（`run_spec.py --all`，≈ 53min；增量档 `--changed` 串行 2~4 分钟）。⇒ 执行器把「结论不可信」变成**机器可判的硬约束**：并发档位（未经 `--accept-concurrent`）**退出码恒为 3**（哪怕 0 存活）⇒ CI/闸门脚本不可能把它当绿灯；**汇总行必须写明档位**；`--help` 写明退出码语义；仓内用例钉住这四条（`tests/unit/test_mutation_run_spec_jobs_guard.py`）。⚠️ **文案不得把成因写成「共用同一目标测试文件」**（错误归因 ⇒ 会误导下一个人去按测试文件分片）。⚠️ **「量具如实报 INVALID 而非虚报绿」这类自辩不能当证据**——必须用**对照实验**证明（把一条必然 SURVIVED 的突变与并发同跑，看它是否被报成 CAUGHT）。⚠️ **并发档位的任何历史数字一律作废**（含 §六 里的「476/476 全捕获、12.7 分钟」）⇒ 待排期：「每 worker 一份独立树副本」的隔离方案（已实测可行：editable 是老式 `.pth` ⇒ `PYTHONPATH` 优先 ⇒ 副本能接管 `import packages.*`；拷 `packages` 仅 0.42s） |
+| **并发跑突变验证 ⇒ 闸门自己虚报绿（一条「只改注释、单独必然 SURVIVED」的突变被报成 CAUGHT）**（2026-10-23 对抗审查 B 第二轮复审实证，major） | `run_spec.py --jobs N` 的分片只保证「**同一目标源文件**」不并发，**不保证**「被测文件 `import` 的**其它**源文件」不被另一个 worker 临时改坏 ⇒ **污染源不是「两条突变共用同一测试文件」，而是「被 import 的别的源文件」**（实测**测试文件不同**照样中招 ⇒ **按测试文件分片修不好**）。⇒ 同一污染在**两个方向**上都失真：**反方向产出「假 CAUGHT」= 虚报绿**（实测 NOOP-1（只改注释、单独必 SURVIVED）与并发突变同跑时 **8/8 轮被报 CAUGHT**）；**正方向产出 INVALID 噪声**（首轮 `SKILL-KEY-1`）。且**判定不可复现**（同一输入一次 SURVIVED、一次 CAUGHT）、**归因错配**（真实规格 15 条上错配 3/15） | **闸门一律串行**（`run_spec.py --all`，≈ 53min；增量档 `--changed` 串行 2~4 分钟）。⇒ 执行器把「结论不可信」变成**机器可判的硬约束**：并发档位（未经 `--accept-concurrent`）**退出码恒为 3**（哪怕 0 存活）⇒ CI/闸门脚本不可能把它当绿灯；**汇总行必须写明档位**；`--help` 写明退出码语义；仓内用例钉住这四条（`tests/unit/test_mutation_run_spec_jobs_guard.py`）。⚠️ **文案不得把成因写成「共用同一目标测试文件」**（错误归因 ⇒ 会误导下一个人去按测试文件分片）。⚠️ **「量具如实报 INVALID 而非虚报绿」这类自辩不能当证据**——必须用**对照实验**证明（把一条必然 SURVIVED 的突变与并发同跑，看它是否被报成 CAUGHT）。⚠️ **并发档位的任何历史数字一律作废**（含 **§七** 里的「476/476 全捕获、12.7 分钟」）⇒ 待排期：「每 worker 一份独立树副本」的隔离方案（已实测可行：editable 是老式 `.pth` ⇒ `PYTHONPATH` 优先 ⇒ 副本能接管 `import packages.*`；拷 `packages` 仅 0.42s） |
 | **「集合差集 ⇒ 多余项」的删除逻辑，只挡「集合为空」不够——「集合非空但**零交集**」同样会一次清空整个库**（2026-10-23 **Lead 自踩事故**暴露，critical；**同一形状第 3 次出现** ⇒ 已升格为硬规则） | 上一轮 F-1（critical）修的是「已知集合为空 ⇒ 每个键都算悬空 ⇒ `--prune-dangling --apply` 清空整个凭据库还报绿」。⇒ 本轮 Lead 跑 F-3 复验探针时**忘了传 `--secrets-file`** ⇒ 脚本读**仓库真实**的 `secrets.json`、`--db` 却指向 Lead 现造的**合成夹具库** ⇒ 夹具库已知集合（`mprof_x`/`conn_x`）**非空**、却与真实 4 个键**一个都对不上** ⇒ 4 个键**全部被判悬空** ⇒ **一次 prune 把 4 个真实凭据全清空**，退出码仍是 0（报「合规」） | **凡是「A − B ⇒ 多余项」的删除逻辑，必须能区分三种形态**：① **读不到 B**（失败）⇒ 不判；② **B 为空**（无从对照）⇒ 不判；③ **B 非空但与 A **零交集** ⇒ **同样不判**——「B 非空」**不等于**「B 属于 A 的那个世界」。⇒ 判据要从「键在不在 B 里」升级成「**B 与 A 的键有没有交集**」⇒ 零交集 ⇒ **不可判** ⇒ 拒绝删除（退出码 2、文件逐字节不变、零备份）。⚠️ **但「全部键都死」与「指错了库」在数据上不可区分** ⇒ 闸门**必须带一个可解除的出口**（本仓：`--force-all-dangling`，显式声明「我知道这个库是对的」）⇒ 否则「secrets 里只剩死键」这种合法场景永远清不掉。⚠️ **加法动作（迁移）不受该闸门拦截**（它不删东西、不依赖「悬空」判断）。⚠️ **「写前备份」不只防「写坏」，还防「写对了但写错了对象」**——本次正是靠备份把 4 个凭据**逐位**救回来的。⚠️ **判别**：拿一个**不相关的库** + **真 secrets** 跑 `--prune-dangling --apply` ⇒ 必须 exit 2、文件逐字节不变、零备份 |
 | **「交集」当归属证据用之前，先问「交集元素能不能唯一标识归属方」——别名不行**（2026-10-23 对抗审查 B **第三轮** major，Lead 亲自复现成立） | 上条硬规则把判据从「差集」升级成「交集」，但**交集本身**被污染了：仓里的「已知集合」把**实体身份**（`profile_id`/`connection_id`）与**槽位别名**（`provider`、`provider.lower()`、`env_name`）混成**同一个并集** ⇒ 交集闸门拿它判「这个库属于这个 secrets 文件」⇒ **一个 provider 级键**（`openai_compatible`）或 **env 级键**（`NOVELOS_API_KEY_OPENAI_COMPATIBLE`）就能**伪造归属** ⇒ 闸门放行 ⇒ 错库场景下真凭据 `mprof_real` 被**整条删除**、退出码仍 0、结论仍「合规」。⚠️ **别名是全局的**（provider 名任何项目都可能撞上）⇒ 它**不携带项目身份** | **归属判据只能用能携带身份的元素**（本仓 = `profile_id` / `connection_id`）⇒ 把「实体身份」与「槽位别名」**拆成两个集合**：`entity_keys` 当**归属**判据，`known_keys`（含别名）只当**悬空**判据（决定「哪个键对不上任何档案/连接/provider/env」）。⚠️ **连带行为变更**：只有别名型键的 secrets 文件 ⇒ 即使 `--db` 指对了库也判「归属无据」⇒ 清理被拒 ⇒ 需显式 `--force-all-dangling`（**这是有意的取舍**：宁可多一次确认，也不要拿错证据删凭据）。⚠️ 通用化：**凡是「用交集证明归属」的闸门，交集元素必须逐个问「它能不能唯一标识归属方」**；不能的（别名、默认值、共享常量）必须从归属判据里剔出去。⚠️ **判别**：错库 + secrets 含一个 provider 级键 ⇒ 必须 exit 2、文件逐字节不变、零备份（修前是 exit 0 + 真凭据被删） |
 | **契约只守住「主路径」，每条**早退**都是旁路——「并发档位退出码恒为 3」曾被一条空集早退绕过**（2026-10-23 对抗审查 B **第三轮** minor，Lead 自办） | `run_spec.py` 的「并发档位退出码恒为 3」原先只写在「**跑完突变后的汇总**」那条路上 ⇒ **任何早退**都能绕开：实测 `--all --changed --jobs 2` 且**改动集为空** ⇒ 早退直接 `return 0` ⇒ **退出码 0、无「档位:」行、无并发警告** ⇒ 闸门脚本会把「并发档位跑出来的 0」当成绿灯 | **凡是要「所有路径都满足」的契约，必须由**单一出口**收口**，不能靠「记得在某条路径上记得写」。⇒ 本仓做法：抽 `_tier_lines()`（**每条结束路径都打印档位行**）+ `_tier_exit()`（**统一退出码出口**）⇒ **一切非用法错误（≠2）的结束路径**（改动集为空 / 只读预检结束 / 跑完全部突变）都经它 ⇒ **没有旁路**。⚠️ 配套：**退出码语义要让「用法错误(2)」与「档位降级(3)」分开**，否则「不可判」与「不可信」会互相掩盖。⚠️ **判别**：改动的早退路径**各留一条用例**（撤出口 ⇒ 必红），别只测主路径 |
@@ -454,7 +549,7 @@ python scripts/check_state_sync.py --db data/novelos.db   # 快照↔集合漂�
 | **「延迟 import」掩盖模块级环 ⇒ 环还在，只是不在 import 期爆**（2026-11-08 批次三十八 R1-break-cycle） | `revise.py:46` 顶层 `from .control import _start_workflow`，而 `control.py` 在 resume 的 daemon 线程体内 `from .revise import _auto_revise_loop`；后者的注释原文就写着「control ↔ revise 存在模块级循环，故该 import 延迟到线程体内」——**这句话本身是「我知道有环，我用时机绕开它」的自白**。延迟 import 只改变求值时机，不改变依赖关系：一旦有人把延迟 import 提到顶层（或换一个 import 顺序跑），环立刻显形 | 修法 = **把被共享的实现搬到中性模块**（本仓：`workflows/start.py`），让两侧都**向下**依赖它；被搬走的名字在原模块保留**再导出**以保住 import 契约。判别：`tests/unit/test_workflows_router_import_cycle.py` 用 **AST 只扫模块体**（函数体内的延迟 import 不计入）建图 + DFS 判环，并单独点名「`revise` 不得有指向 `control` 的模块级边」。⚠️ 还要一条**检测器自检**（已知存在的边必须被看见），否则「无环」可能只是「一条边都没解析到」的假绿 |
 | **规则只写在文档里、没有看守 ⇒ 「清零」永远只是当时那一次**（2026-11-08 批次三十八 GOV-SIZE） | AGENTS §二 硬规则 1 写着「新增模块不得超 1500 行」，并已记录过 **2026-09-13 的「存量挂账全部清零」**；但 2026-10-23 又实测出超标文件，且**事后清单本身还漏登**了 `engine.py`（1698）与 `project_init/pipeline.py`（1558）。规则以散文形式存在时，唯一执行方式是「有人想起来去数」 | 修法 = 把规则变成**可判红的断言 + 只减债账**（`tests/unit/test_file_size_budget.py`）：未登记文件超限即红、债账只许降不许升、降到阈值内必须删条目（禁止永久豁免）。**通用纪律**：**凡「必须保持某个数值/形态」的约定，若没有一条会变红的断言，就要假设它已经不成立**——写进文档 ≠ 执行（本仓已有先例：CHANGELOG 的 `[Unreleased]` 归档纪律 40 天没执行）。判别：故意加一行让债账变长 ⇒ 必红 |
 
-## 六、一致性矩阵（当前核销）
+## 七、一致性矩阵（当前核销）
 
 > 全量检修（2026-09-13，方法论 04 全量档）报告：docs/reviews/全量检修-2026-09-13.md；
 > 模块化重构计划：docs/roadmap/v4.0-模块化重构计划.md（存量挂账 4 热点+2 类负债）。
@@ -462,8 +557,8 @@ python scripts/check_state_sync.py --db data/novelos.db   # 快照↔集合漂�
 
 | 项 | 声明 | 实际 | 状态 |
 |---|------|------|------|
-| 版本 | pyproject 3.10.0 = package.json 3.10.0 = importlib 读取 = uv.lock 3.10.0 = package-lock.json 3.10.0 = plugin.json 3.10.0 | 同左（**含 editable 元数据**——发版后必须 `uv sync --extra dev` 刷新 dist-info，否则 /api/health 对外报旧版；R5 检修实测抓到的错核销已修正）。**前端侧栏版本号亦从 `/api/health` 读**（2026-10-22 批次十八：此前是写死的常量 ⇒ 第 5 处副本 + 自指断言，已除）。**git tag 覆盖 v1.0.0 → v3.10.0 连续全部版本（23 个）**（2026-10-22 补齐 v3.6.0/v3.7.0/v3.8.0/v3.9.0/v3.10.0 五个；tag 点判据 = **「该版本号已对齐 + CHANGELOG 版本段已写好」之后**，照 v3.5.0 既有惯例；**新 tag 用轻量**（照 v2.1.0+ 形态）——⚠️ 全仓 tag 类型**混合**：7 annotated（v1.0.0~v1.5.0、v2.0.0）/ 16 轻量，**历史 tag 不回改**）。⚠️ **远端此前一个 tag 都没有**（本地 23 个从未推送）⇒ 本批全部补推（推送前逐个验证 tag 指向的 commit 在 `origin/master` 可达：**23/23**） | ✅ 2026-10-22 批次十八（`uv lock` + `uv sync --extra dev` 后实测 importlib 读到 3.10.0；**远端 tag 已补齐至 23 个**并 `git ls-remote --tags` 核对逐位一致） |
-| 表数 | 业务表 **42** / 含 _migrations **43** | test_health + smoke EXPECTED_BUSINESS_TABLES=42 | ✅ 2026-10-21 批次十五（0033_model_connections 加 `model_connections` 1 张业务表：41 → 42；test_migrations 断言 43 / 42 一并更新）|
+| 版本 | pyproject **3.10.1** = package.json 3.10.1 = importlib 读取 = uv.lock 3.10.1 = package-lock.json 3.10.1 = plugin.json 3.10.1 = skills/novelos/SKILL.md `metadata.novelosVersion` 3.10.1（**六处**；2026-11-18 逐处实测） | 同左（**含 editable 元数据**——发版后必须 `uv sync --extra dev` 刷新 dist-info，否则 /api/health 对外报旧版；R5 检修实测抓到的错核销已修正）。**前端侧栏版本号亦从 `/api/health` 读**（2026-10-22 批次十八：此前是写死的常量 ⇒ 第 5 处副本 + 自指断言，已除）。**git tag 覆盖 v1.0.0 → v3.10.1 连续全部版本（24 个）**（2026-10-22 补齐 v3.6.0/v3.7.0/v3.8.0/v3.9.0/v3.10.0 五个；`v3.10.1` 于 `50a556e` 打轻量 tag；tag 点判据 = **「该版本号已对齐 + CHANGELOG 版本段已写好」之后**，照 v3.5.0 既有惯例；**新 tag 用轻量**（照 v2.1.0+ 形态）——⚠️ 全仓 tag 类型**混合**：7 annotated（v1.0.0~v1.5.0、v2.0.0）/ 17 轻量，**历史 tag 不回改**）。⚠️ **远端此前一个 tag 都没有**（本地 23 个从未推送）⇒ 2026-10-22 全部补推（推送前逐个验证 tag 指向的 commit 在 `origin/master` 可达：**23/23**）。⚠️ **2026-11-18 复测订正**：本地 24 / 远端 24（`git ls-remote --tags origin` 去 `^{}` 后 **diff 逐位 IDENTICAL**，含 v3.10.1） | ✅ 2026-11-18 逐处复核（pyproject / package.json / package-lock / uv.lock / plugin.json / SKILL.md 六处均 3.10.1；tag 本地=远端 24/24） |
+| 表数 | 业务表 **45** / 含 _migrations **46** | test_health + smoke EXPECTED_BUSINESS_TABLES=45 | ✅ 2026-11-25 竞品对标 Wave 3/4（0039 commit_impacts / 0040 chapter_forecasts / 0041 draft_proposals 各 +1：42 → 45；test_migrations 断言 46 / 45 一并更新）|
 | 测试基线（批次三十八 第一批） | pytest **4775 collected**（= **4772 passed** / 1 skipped / 2 xfailed / 0 failed，**不带任何 `--ignore`**，须用项目 `.venv` 解释器）；`-n 20` 实测 **242.04s**；ruff `All checks passed!`；树指纹 **836 文件 / `302a7efb…`** 跑测前后**逐位一致**；突变规格 **93 文件 / 492 条**（precheck **0 问题**）；`export_openapi --check` 零漂移；`smoke_e2e` PASS + SYNC OK；**零前端改动**（未跑 vitest） | **2026-11-08 批次三十八 第一批**（用户「考虑对项目进行重构」→「执行第一批」）：8 域设计 **42 条提案** ⇒ 每条三镜头对抗审查 ⇒ **9 通过 / 33 驳回** ⇒ 只做其中 4 项**零行为变更**的：① **INV** 用例清单守恒闸门（`scripts/check_test_inventory.py` + 快照 + 3 例；此前「测试数零增减」全靠手写记账）；② **R1-break-cycle** 断 control↔revise 模块级环（启动实现迁 `workflows/start.py`、活跃 run 守卫下沉 `workflow_runtime/guards.py`，control 保留同名再导出；3 例静态无环断言）；③ **GOV-SIZE** 1500 行规则机器化（4 例 + 只减债账，实测存量超标 4 个）；④ **REF-04** 审校新鲜度查询单源（`domain/chapter/review_state.py`，3 份逐字 SQL → 1；**第 4 份 gate 明确不合并**，只共享谓词 + 序护栏）；3 例。**重构打断锚点（第 2 次）**：`l29` 改 target 到 start.py、`l28` 锚点随谓词常量重写 ⇒ 复跑均 CAUGHT。分层白名单 44 → **46 条**。⚠️ **33 条驳回**的主因是数量/口径事实错误或「声称零行为但实际会变」（建章单点 / 最新稿单点 / 章状态单点 / 缓存键单点 / engine 拆包 全在此列） | ✅ 2026-11-08 批次三十八 第一批 |
 | 测试基线（批次三十七） | pytest **4762 collected**（= **4759 passed** / 1 skipped / 2 xfailed / 0 failed，**不带任何 `--ignore`**，须用项目 `.venv` 解释器）；`-n 20` 实测 **242.96s**；ruff `All checks passed!`；vitest **942**（70 文件）；树指纹 **828 文件 / `5543046b…`** 跑测前后**逐位一致**；突变规格 **93 文件 / 492 条**（precheck **0 问题**）；`export_openapi --check` 零漂移；`smoke_e2e` PASS + SYNC OK | **2026-11-08 批次三十七**（用户「检查现有业务链/业务逻辑是否存在问题，比如设计过度等等」⇒ 目标「报告完整后做修复方案，然后执行方案」）：**6 条业务链测绘 × 8 个镜头发掘 × critical/major 三镜头对抗验证 × 完整性批评**（135 个只读 agent / 6243 次工具调用）⇒ 去重 **103** 候选 / 进验证 **40** / **确认 17 / 驳回 23 / 未验证 63**；报告 `docs/impl/reviews/business-chain-audit-2026-11-08.md` + 方案 `…-fixplan-2026-11-08.md`。**7 项修复**（6 代码 + 1 文档）：B-1 HIGH 审批卡展示面补 7 数组（判据单点化）/ B-2 ai_call_logs 项目过滤改用 0037 归属列 / B-3 init-status 认 `outline_json` / B-4 回滚清 `chapter_summaries` / B-5 continuation 保留 AI 出处 / B-6 project-init 项目级原子守卫 / B-7 README 三处数字。**判别力**：6 条代码改动各撤一次 ⇒ **6/6 CAUGHT**（每条红的都是目标用例）；`D9M1`/`D9M2` 因判据重构锚点失效 ⇒ 重指向后 **2/2 CAUGHT**。**登记不修**：M6（被审版本未统一到 observer/summarizer）/ M7（HIGH 每章必点 32.4%）/ M8（timeline 误报 450 次）/ 结构性重复 / 死表 / 备份与交付面盲区。⚠️ **agent 实测的频率数字（32.4% HIGH、450 次 timeline、0 分支使用）主会话未复算**，报告中已逐一标注 | ✅ 2026-11-08 批次三十七 |
 | 测试基线（批次三十六） | pytest **4749 collected**（= **4746 passed** / 1 skipped / 2 xfailed / 0 failed，**不带任何 `--ignore`**，须用项目 `.venv` 解释器）；`-n 20` 实测 **217.31s**；ruff `All checks passed!`；vitest **942**；树指纹 **823 文件 / `bde74f45…`** 跑测前后**逐位一致**；突变规格 **93 文件 / 492 条**（precheck **0 问题**） | **2026-11-05 批次三十六**（B 档 45 条实证后的全面修复；用户裁决「45 条全收（含 2 个功能缺口）」+「**批 10 收尾与终审由 Lead 亲自做、发现问题亲自改**」；**8 名文件路径互斥成员并行（波 1 后端 7 + 波 2 前端 1）+ Lead 批 0/收尾**；**零真实 LLM 调用、零内容仓接触、活库业务数据零改动**）：全量 **4746 / 1 / 2 xfailed / 0 failed**（**217.31s**，`-n 20`，**仓外 basetemp**），较批次三十五 4630 **+116**（= 批 1~7 与批 8+9 的 8 个新测试文件 + 既有文件扩展，账对得上）；指纹前后**逐位一致**（`823 bde74f45…`）；`ruff` clean；`npx tsc -b --force` 零错、`npx vitest run` **942 全绿**、`npm run build` 通过；`export_openapi`+`gen_frontend_types` ⇒ **111 paths / 146 schemas**（`DeconstructStartResponse` 退役 −1）；突变**档②串行**（`--changed --changed-since` 批次基线）命中 **37 个规格文件**：唯一存活 `L0-QJSON2` ⇒ 三段诊断（C-31 新防线吞掉形状脏断言的判别域）⇒ 补 2 条「语法就坏」用例 ⇒ **l0 全规格复跑 0 存活**（新增 5 份规格 `l27`~`l31` 9 条 + g7/l7 改指向共 12 条全 CAUGHT）；`smoke_e2e.py` PASS（tables=42 + 十步全链 + 挂卷重装配 + SYNC OK）；残留三项全 0。**CI run `41895647485`（head `841f4c6` = 本批代码终点）四 job 全绿** ⇒ 本批 4749 例**在 Linux 上亦全绿**；⚠️ 推送踩坑：直连 IP 漂移 ⇒ 用户指认 VPN 代理 `127.0.0.1:7897` **已固化为全局默认**（`http.https://github.com/.proxy`，AGENTS §四留痕）。**内容（45 条处置）**：43 修（4 中危：resume TOCTOU / 序列化无终态 / promote 审批死路 / init 重跑删章 fail-closed）+ 2 登记（C-25/C-35）+ **4 个功能缺口**（策展大纲 UI / 按次字数+铁律入口 / 伏笔逾期阈值入口 / SkillsPanel 8 端点）+ C-16 提示词升 v6。**收尾三根因（Lead 亲修）**：codegen docstring 进 schema ×5 / 架构看守文本级 grep ×1 / OR IGNORE 静默跳章 ×1。⚠️ **模型行为效果未验证**（writer-v6 / C-8 / C-18——零真实 LLM） | ✅ 2026-11-05 批次三十六 |

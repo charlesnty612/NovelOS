@@ -725,6 +725,8 @@ def resume_run(run_id: str, body: ResumeRequest, request: Request) -> dict[str, 
             workflow["nodes"],
             human_input=body.human_input,
             regenerate=bool(body.regenerate),
+            token_budget_override=body.token_budget_override,
+            override_reason=body.override_reason,
         )
     except WorkflowRunConflict as exc:
         # 引擎侧兜底（resume 预检 / _mark_run_running 的索引拒绝）：与 _start_workflow

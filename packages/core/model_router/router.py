@@ -91,6 +91,9 @@ AGENT_CAPABILITY: dict[str, str] = {
     # ——「没登记」与「登记成 reasoning」在行为上无法区分，页面展示/分配也就没有
     # 它的位置）。显式登记 ⇒ 与既有语义逐位一致，且名册可被机器看守。
     "outline_batch_planner": "reasoning",
+    # 写前叙事预报（2026-11-25 · Wave 4 / A1）：纯推演（隔离分支横评），
+    # 与 director 同属规划推理档；显式登记以便 AI 设置页单独分配模型。
+    "narrative_forecaster": "reasoning",
 }
 """Agent 名 → capability 名（对齐 agent-contracts §7）。
 
@@ -143,6 +146,8 @@ CAPABILITY_LABELS: dict[str, dict[str, object]] = {
         # outline-batch 的批量大纲 planner（2026-10-25 登记；与 AGENT_CAPABILITY
         # 同侧的映射一一对应，漏一处就会出现「页面不展示 / 映射查不到」的分叉）。
         "outline_batch_planner",
+        # 写前叙事预报（2026-11-25 · Wave 4 / A1）；映射与展示名单必须两侧同步。
+        "narrative_forecaster",
     ]},
     # V3.9.3：observer 拆为独立环节；不再列在 reasoning 组。原因：chapter_commit
     # observer 双腿此前硬编码 capability_override="light"，让 observer 实际跑

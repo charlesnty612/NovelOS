@@ -186,7 +186,7 @@ ALLOWED_CORE_TO_DOMAIN_IMPORTS: frozenset[tuple[str, str]] = frozenset(
         ("packages/core/signing_check/service.py", "packages.domain.chapter.service"),
         # signing_check/service.py：签章检查要校验项目存在。
         ("packages/core/signing_check/service.py", "packages.domain.project.service"),
-        # ============ API 路由层：19 文件 39 条 ================================
+        # ============ API 路由层：21 文件 41 条 ================================
         # 路由层是 core 内**唯一**被允许直接调领域服务的一层
         # （依据：packages/domain/README.md「下游：packages/core/api 路由」）。
         # 边界口径：路由只做「参数校验 + 调用 + 错误映射」，**业务规则一律在 domain**。
@@ -248,6 +248,11 @@ ALLOWED_CORE_TO_DOMAIN_IMPORTS: frozenset[tuple[str, str]] = frozenset(
         ("packages/core/api/routers/workflows/runs.py", "packages.domain.volume.service"),
         ("packages/core/api/routers/workflows/runs.py", "packages.domain.character.service"),
         ("packages/core/api/routers/workflows/runs.py", "packages.domain.world.service"),
+        # forecast：写前叙事预报端点复用 domain.chapter.forecast
+        # （A1 · 2026-11-25 · 竞品对标 Wave 4；域名侧实现，core 只做参数/错误映射）。
+        ("packages/core/api/routers/forecast.py", "packages.domain.chapter.forecast"),
+        # proposals：提案制修订端点复用 domain.chapter.proposals（A4 · 2026-11-25）。
+        ("packages/core/api/routers/proposals.py", "packages.domain.chapter.proposals"),
         # worlds：世界实体端点复用 domain.world 的领域服务与出参模型。
         ("packages/core/api/routers/worlds.py", "packages.domain.world"),
         ("packages/core/api/routers/worlds.py", "packages.domain.world.models"),
@@ -1481,7 +1486,9 @@ def test_core_to_domain_allowlist_is_pinned() -> None:
             ("packages/core/api/routers/continuation.py", "packages.domain.chapter.service"),
             ("packages/core/api/routers/continuation.py", "packages.domain.project.service"),
             ("packages/core/api/routers/export.py", "packages.domain.project.service"),
+            ("packages/core/api/routers/forecast.py", "packages.domain.chapter.forecast"),
             ("packages/core/api/routers/genre.py", "packages.domain.project.service"),
+            ("packages/core/api/routers/proposals.py", "packages.domain.chapter.proposals"),
             ("packages/core/api/routers/ledger.py", "packages.domain.ledger"),
             ("packages/core/api/routers/plots.py", "packages.domain.plot"),
             ("packages/core/api/routers/plots.py", "packages.domain.plot.models"),

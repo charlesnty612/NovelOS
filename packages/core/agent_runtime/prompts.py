@@ -69,6 +69,9 @@ _AGENT_TO_CAPABILITY: dict[str, str] = {
     # model_router.AGENT_CAPABILITY 逐字一致（两份名册必须全等，见
     # tests/unit/test_capability_registry.py 的名册全等断言）。
     "outline_batch_planner": "reasoning",
+    # 写前叙事预报（2026-11-25 · Wave 4 / A1）；与 model_router.AGENT_CAPABILITY
+    # 逐字一致（两份名册必须全等，见 tests/unit/test_capability_registry.py）。
+    "narrative_forecaster": "reasoning",
     # 其它 agent 默认 reasoning（Sprint 3 MVP 不细化）
 }
 

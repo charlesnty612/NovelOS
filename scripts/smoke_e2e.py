@@ -5,7 +5,7 @@ project → character → model_config → chapter → 四工作流
 （plan → write → review → commit）的端到端链路，断言：
 
 1. GET /                                        → 200 + HTML（SPA 托管 apps/web/dist）
-2. GET /api/health                              → 200，tables=42（业务表 42；含 _migrations 共 43）
+2. GET /api/health                              → 200，tables=45（业务表 45；含 _migrations 共 46）
 3. POST /api/projects                           → 201 + project_id
 4. POST /api/projects/{pid}/characters          → 201 + character_id（1 个主角）
 5. POST /api/projects/{pid}/world-rules         → 201 + world_rule_id（1 条世界规则；PRD §110 第 3 步「创建世界」）
@@ -87,7 +87,7 @@ HTTP_TIMEOUT_S = 60.0
 # health.tables = 业务表数（业务表 41；含 _migrations 物理共 42，health 返回减 1 后的业务表数）
 # 真值核对：``count_tables()`` 排除 sqlite_% 与 chapter_fts% 影子表后返回 42（含 _migrations），
 # 与 README §健康检查、packages/core/db.py docstring、tests/integration/test_health.py 同口径。
-EXPECTED_BUSINESS_TABLES = 42  # 0033 model_connections（连接层）后 41→42（+1 张表）
+EXPECTED_BUSINESS_TABLES = 45  # 0033 model_connections（连接层）后 41→42；0039/0040/0041 竞品对标 Wave 3/4 后 42→45
 # V2.0 Wave B 任务一：0009_branch_snapshots.sql 加 branch_snapshots → 34 业务表
 # V2.0 Wave B 任务二：0010_trigger_keys.sql 仅 ALTER TABLE 加列，不增表 → 仍 34 业务表
 # V3.3：0014_knowledge_reveal.sql 重建 reveal_policies（表早已存在于基线，不增数）→ 仍 34 业务表
@@ -443,7 +443,7 @@ def run_smoke() -> int:
         except AssertionError as e:
             failures.append(f"GET /: {e}")
 
-        # ---- (2) GET /api/health → 200，tables=42（业务表 42；含 _migrations 共 43）
+        # ---- (2) GET /api/health → 200，tables=45（业务表 45；含 _migrations 共 46）
         try:
             r = client.get("/api/health")
             _assert(r.status_code == 200, f"/api/health status={r.status_code}")

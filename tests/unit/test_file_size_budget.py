@@ -31,7 +31,6 @@ _ROOT = Path(__file__).resolve().parents[2]
 _DEBT: dict[str, int] = {
     "apps/web/src/pages/ChapterDetailPage.test.tsx": 3895,
     "apps/web/src/api/types.ts": 1912,
-    "packages/core/workflow_runtime/engine.py": 1698,
     "packages/workflows/project_init/pipeline.py": 1558,
 }
 

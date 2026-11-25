@@ -112,7 +112,7 @@ EXPECTED_PROJECT_ROW_KEYS = {
 }
 # 备份包导出的表白名单张数（packages/core/backup/schema.py::EXPORTED_TABLES）
 # 23 → 25：2026-10-23 批次二十六补 chapter_scene_plans / project_skills（审计 C F-1）
-EXPECTED_BACKUP_TABLE_COUNT = 25
+EXPECTED_BACKUP_TABLE_COUNT = 28
 
 # POST /import-backup：实测恒 13 键（projects 整行）；import_warnings 是条件键
 EXPECTED_IMPORT_KEYS = EXPECTED_PROJECT_ROW_KEYS | {"import_warnings"}

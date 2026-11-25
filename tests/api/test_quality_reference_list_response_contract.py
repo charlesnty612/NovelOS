@@ -79,6 +79,8 @@ EXPECTED_QUALITY_LIST_ROW_KEYS = frozenset(
         "draft_version",
         "created_at",
         "judge",
+        # 2026-11-25 B 级：运行时只读告警字段（列表端点不计算 ⇒ 恒空）。
+        "advisories",
     }
 )
 

@@ -173,6 +173,11 @@ class ResumeRequest(BaseModel):
     # 语义：请求体显式给出 → 用它；None → 从原 review run 的 ctx 中继承（如能取到）；
     # 都取不到 → 回路不写该键（保持既有「缺省不出现键」行为，下游回退既有解析链）。
     target_word_count: int | None = Field(default=None, ge=100, le=100_000)
+    # S4（2026-11-25）：token 预算超限暂停（pause_reason=token_budget_exceeded）后的续跑提额。
+    # 语义 = 本次 run 的**新预算**（不是增量）；0 显式关闭保护；None 保持原预算。
+    token_budget_override: int | None = Field(default=None, ge=0, le=10_000_000)
+    # 提额理由（可空；落 ctx.budget_override_audit 供审计）。
+    override_reason: str | None = None
 
 
 class GateReviseRequest(BaseModel):
@@ -269,8 +274,13 @@ def _extract_pause_payload(run: dict[str, Any]) -> dict[str, Any] | None:
 
     优先取与 ``current_node`` 对应节点的 payload；当前挂起节点不存在时回退到
     checkpoint 中任意 PENDING 节点的 payload（兼容极端场景）。
+
+    2026-11-25 S4：**引擎级暂停**（token 预算超限）把 payload 落在 ctx 顶层
+    ``__pause_payload__``（不污染任何节点的 output_json）——最先检查它。
     """
     checkpoint = run.get("checkpoint_json") or {}
+    if isinstance(checkpoint.get("__pause_payload__"), dict):
+        return checkpoint["__pause_payload__"]
     current = run.get("current_node")
     if current and isinstance(checkpoint.get(current), dict) and "__pause_payload__" in checkpoint[current]:
         return checkpoint[current]["__pause_payload__"]

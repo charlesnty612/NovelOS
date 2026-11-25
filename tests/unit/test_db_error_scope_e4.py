@@ -82,7 +82,8 @@ _EXPECTED_DEFAULT_STYLE = {
     "language": "zh-Hans",
     "pov": "third_person_limited",
     "dialogue_ratio": 0.4,
-    "forbidden_words": ["仿佛", "如同", "本章目标"],
+    # 2026-11-25 S2：默认禁词单点收敛为历史三处硬编码的并集（新增「宛如」）。
+    "forbidden_words": ["仿佛", "如同", "本章目标", "宛如"],
 }
 
 

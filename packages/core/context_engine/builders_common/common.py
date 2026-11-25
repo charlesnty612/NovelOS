@@ -29,6 +29,14 @@ from packages.core.skill.consumers import (
     skill_block,
 )
 
+from ..budget import (
+    allocate_entries,
+    allocation_meta,
+    build_payload_entries,
+    enforcement_enabled,
+)
+from ..forbidden_words import DEFAULT_FORBIDDEN_WORDS
+
 _log = logging.getLogger(__name__)
 
 
@@ -66,7 +74,10 @@ _DEFAULT_STYLE_CONSTRAINTS = {
     "language": "zh-Hans",
     "pov": "third_limited",
     "dialogue_ratio": 0.4,
-    "forbidden_words": ["仿佛", "如同", "本章目标"],
+    # 2026-11-25 S2：禁词来源单点（`core/context_engine/forbidden_words.py`）。
+    # 此前本处与 planner_input / polisher 三份字面值互不相同，模型在不同阶段
+    # 收到不同硬约束——统一为并集，改一处即改全链。
+    "forbidden_words": list(DEFAULT_FORBIDDEN_WORDS),
 }
 
 
@@ -126,7 +137,12 @@ def _attach_assembly_meta(
     - ``token_budget``：``_ASSEMBLY_TOKEN_BUDGET``；
     - ``token_budget_exceeded``：超预算标记——**只告警，不阻断也不改写已装配内容**
       （真裁剪仍靠各字段 cap 与摘要链 token 预算截断；一刀切割会破坏 JSON 契约）；
-    - ``summary_truncated``：可选，摘要链是否被预算截断（仅 director 装配传入）。
+    - ``summary_truncated``：可选，摘要链是否被预算截断（仅 director 装配传入）；
+    - ``budget``：A2（2026-11-25）条目化预算留痕——``activated``（按 ``render_order``
+      排序的条目 id/hash/tokens/priority）与 ``dropped``（装不下的条目，
+      ``reason='budget_exceeded'``）。默认**不改写 payload 本体**（只回答「钱花在哪、
+      哪些没花上」）；置 ``NOVELOS_CONTEXT_BUDGET_ENFORCE=1`` 时真裁：删除 dropped 的
+      顶层键并追加 ``enforced=true`` / ``estimate_tokens_enforced``。
 
     **告警接线（2026-10-15 批次六 G9）**——超预算时发一条 ``WARNING`` 日志。
     为什么需要它：``token_budget_exceeded`` 在接线前的全仓唯一读者是
@@ -153,6 +169,21 @@ def _attach_assembly_meta(
         "token_budget": _ASSEMBLY_TOKEN_BUDGET,
         "token_budget_exceeded": tokens > _ASSEMBLY_TOKEN_BUDGET,
     }
+    # A2：条目化分配。默认**只留痕、不改写 body**；`NOVELOS_CONTEXT_BUDGET_ENFORCE=1`
+    # 时按分配结果删除 dropped 的顶层键（方案 §5.1 验收 2 的「不在 payload 中」）。
+    # 默认关的理由：8000 预算下常规章普遍超 ⇒ 默认真裁会改变每一章的输入（行为突变）。
+    allocation = allocate_entries(
+        build_payload_entries(body, tokens_fn=_estimate_tokens),
+        _ASSEMBLY_TOKEN_BUDGET,
+    )
+    meta["budget"] = allocation_meta(allocation)
+    if allocation.dropped and enforcement_enabled():
+        for item in allocation.dropped:
+            payload.pop(str(item.get("entry_id") or ""), None)
+        meta["budget"]["enforced"] = True
+        meta["estimate_tokens_enforced"] = _estimate_tokens(
+            {k: v for k, v in payload.items() if k != "_assembly_meta"}
+        )
     if summary_truncated is not None:
         meta["summary_truncated"] = bool(summary_truncated)
     payload["_assembly_meta"] = meta

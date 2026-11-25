@@ -18,7 +18,7 @@ import pytest
 
 from packages.core.db import get_connection
 from packages.core.ids import new_id, now_iso
-from packages.core.quality.issues import make_issue
+from packages.core.quality.issues import SOURCE_LLM_SEMANTIC, make_issue
 from packages.core.quality.models import QualityReport
 from packages.workflows.chapter_commit import gate as gate_mod
 
@@ -169,8 +169,93 @@ def test_gate_blocks_on_blocking_error(tmp_path: Path, monkeypatch: pytest.Monke
     assert plan.get("gate_blocked", {}).get("rule_ids") == ["RULE_CHAR_DEAD_ACTIVE"]
 
 
-def test_gate_report_mode_never_blocks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """report 模式：即使是 blocking error 也不阻断（原有语义回归）。"""
+def test_gate_llm_semantic_error_requires_confirmation_not_hard_block(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """S2（2026-11-25）：LLM 语义 error 即使撞 BLOCKING_RULES，也只进 confirm 组。
+
+    判别力：该 rule_id 确实在白名单内（``is_blocking_issue`` 为 True），若 gate 节点
+    仍用 ``is_blocking_issue`` 另算一套，这里会落 ``gate=block`` 而非 ``gate=confirm``。
+    """
+    db_path = _make_db(tmp_path)
+    pid = _make_project(db_path)
+    cid = _make_chapter(db_path, pid)
+    llm_issue = make_issue(
+        severity="error",  # type: ignore[arg-type]
+        category="schema_validity",  # type: ignore[arg-type]
+        rule_id="SCHEMA_VALIDATION_FAILED",
+        message="LLM 认为 delta 结构有歧义（语义判断，非确定性校验）",
+        source=SOURCE_LLM_SEMANTIC,
+    )
+    _install_fake_engine(monkeypatch, _report_with(cid, llm_issue))
+
+    with pytest.raises(ValueError) as exc:
+        gate_mod._quality_gate_node(_ctx(db_path, pid, cid, "enforce"))  # noqa: SLF001
+
+    message = str(exc.value)
+    assert "gate=confirm" in message
+    assert "| gate=block" not in message  # 不得走硬停分支（含 block+confirm）
+    plan = _plan_json(db_path, cid)
+    assert plan["gate_blocked"]["gate"] == "confirm"
+    assert plan["gate_blocked"]["rule_ids"] == ["SCHEMA_VALIDATION_FAILED"]
+
+
+def test_gate_llm_semantic_error_passes_with_explicit_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """同一份 report + 全量 gate_override ⇒ 放行，且 blocking 计数为 0（不进硬停组）。"""
+    db_path = _make_db(tmp_path)
+    pid = _make_project(db_path)
+    cid = _make_chapter(db_path, pid)
+    llm_issue = make_issue(
+        severity="error",  # type: ignore[arg-type]
+        category="schema_validity",  # type: ignore[arg-type]
+        rule_id="SCHEMA_VALIDATION_FAILED",
+        message="LLM 认为 delta 结构有歧义",
+        source=SOURCE_LLM_SEMANTIC,
+    )
+    _install_fake_engine(monkeypatch, _report_with(cid, llm_issue))
+    ctx = _ctx(
+        db_path,
+        pid,
+        cid,
+        "enforce",
+        gate_override={
+            "rule_ids": ["SCHEMA_VALIDATION_FAILED"],
+            "reason": "人工复核：schema 本身通过，LLM 仅提示歧义",
+        },
+    )
+
+    out = gate_mod._quality_gate_node(ctx)  # noqa: SLF001
+
+    assert out["quality_blocking_count"] == 0
+    assert out["quality_overall"] == 80  # 不归零（issue_gate==confirm 而非 block）
+    assert out["quality_gate_accepted_override"]["rule_ids"] == [
+        "SCHEMA_VALIDATION_FAILED"
+    ]
+    assert "gate_blocked" not in _plan_json(db_path, cid)
+
+
+def test_gate_system_fault_info_is_hard_blocked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """S2 的另一端：system_fault 即使 severity=info 也算 block（fail-closed）。"""
+    db_path = _make_db(tmp_path)
+    pid = _make_project(db_path)
+    cid = _make_chapter(db_path, pid)
+    fault = make_issue(
+        severity="info",  # type: ignore[arg-type]
+        category="schema_validity",  # type: ignore[arg-type]
+        rule_id="DELTA_PARSER_CRASH",
+        message="delta 解析崩溃，判定不可用",
+        source="system_fault",  # type: ignore[arg-type]
+    )
+    _install_fake_engine(monkeypatch, _report_with(cid, fault))
+
+    with pytest.raises(ValueError) as exc:
+        gate_mod._quality_gate_node(_ctx(db_path, pid, cid, "enforce"))  # noqa: SLF001
+
+    assert "DELTA_PARSER_CRASH" in str(exc.value)
     db_path = _make_db(tmp_path)
     pid = _make_project(db_path)
     cid = _make_chapter(db_path, pid)

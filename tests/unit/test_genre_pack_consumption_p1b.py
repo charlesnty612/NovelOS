@@ -280,7 +280,7 @@ def test_writer_merges_genre_style_without_overwriting(tmp_path: Path):
     # 既有默认键逐字段不变
     assert style["language"] == "zh-hans" or style["language"] == "zh-Hans"
     assert style["pov"] == "third_limited"
-    assert style["forbidden_words"] == ["仿佛", "如同", "本章目标"]
+    assert style["forbidden_words"] == ["仿佛", "如同", "本章目标", "宛如"]
 
     genre_style = style["genre_style"]
     assert genre_style["sentence_style"] == "短句为主，对话推进"
