@@ -368,6 +368,8 @@ cd apps/web && npx tsc -b && npx vitest run && npm run build   # 前端三连（
 | **全量回归用仓内 basetemp ⇒ 50 条用例集体假红（test_scripts_write_guard / test_restore_db 等）** | 这些用例假定 `tmp_path` 在**仓外**（tmp_path 里的产物不得落进仓库 ⇒ 守卫见仓内临时目录即报「脚本写仓」）；用 `--basetemp=.tmp_xxx` 指到仓内 ⇒ 它们的 tmp_path 全部落仓 ⇒ 集体红。**症状特征：红的全是写守卫/恢复类，业务测试全绿**——与「真回归」在文件分布上完全不同（2026-10-24 批次三十四实测） | 全量回归一律用**仓外** basetemp（如 `%TEMP%/novelos_xxx`）；仓内 basetemp 只许定向小批且用完即删（它还会污染 tree_fingerprint 扫描面，造成「跑测期间树变了」的假象——本批指纹不一致即此因） |
 | 症状 | 真因 | 对策与判别 |
 |------|------|-----------|
+| 按审查报告/施工方案直接改「缺陷」 | 报告可能是**推断**而非实测（2026-11-28 F4：方案称 adhoc run 永久 RUNNING，实读 `runner.py::_finalize_agent_run_status` 早已收尾、既有集成测 4 passed） | **施工前先亲验前提**：读消费点代码 + 跑既有测试；前提不成立即撤销改动并留痕（AGENTS「先验判断被推翻必须留痕」） |
+| `builders_common/common.py` 逼近 1500 行 | 机制层巨型文件，函数内每加 1 行都吃余量 | 改前先 `ReadAllLines` 数行；2026-11-28 F10 后 **1495 行（余 5）**，再动须先拆或立项 |
 | 打开章节页后「生成计划」丢作者意图/字数退回 | preview（空意图/默认字）与生产共用装配缓存键 | 键补维度+ns 拆分（V3.9 1B 已修）；判别：改键维度测试 |
 | 缓存命中比 uncached 还慢 | 键预判 4 个 `_peek_*` 各自建连+解析整份快照 | peek 收敛（V3.9 2A 已修）；命中应 ~2ms 级 |
 | checkpoint 体积百 KB×8 节点 | 引擎把节点产出存两份（顶层+镜像键），write 无 exclude | 镜像键排 exclude（V3.9 2B 已修）；判别：checkpoint <40KB |

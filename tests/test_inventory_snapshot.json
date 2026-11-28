@@ -54,6 +54,12 @@
       "frontend_total": 941,
       "python_total": 4344,
       "reason": "2026-11-25 用户裁决按实际处理：新增 test_enforce_env_removes_dropped_keys_from_payload（A2 真裁开关）+ 前端 ChapterForecastPanel.test(2)/ChapterProposalPanel.test(2)"
+    },
+    {
+      "at": "2026-11-28T10:17:05+00:00",
+      "frontend_total": 943,
+      "python_total": 4376,
+      "reason": "2026-11-28 全仓只读审查修复（Wave A/B/C 14 项）"
     }
   ],
   "frontend": {
@@ -118,7 +124,7 @@
       "apps/web/src/pages/chapter/ChapterOutlineSection.test.tsx": 4,
       "apps/web/src/pages/chapter/ChapterPipelineHeader.test.tsx": 13,
       "apps/web/src/pages/chapter/ChapterPlanSection.test.tsx": 2,
-      "apps/web/src/pages/chapter/ChapterProposalPanel.test.tsx": 2,
+      "apps/web/src/pages/chapter/ChapterProposalPanel.test.tsx": 4,
       "apps/web/src/pages/chapter/ChapterRevisionNoteSection.test.tsx": 14,
       "apps/web/src/pages/chapter/ChapterRunBanner.test.tsx": 5,
       "apps/web/src/pages/chapter/ChapterRunPanel.test.tsx": 9,
@@ -134,7 +140,7 @@
       "apps/web/src/utils/pausePayload.test.ts": 6,
       "apps/web/src/utils/snapshotCounts.test.ts": 10
     },
-    "total": 941
+    "total": 943
   },
   "python": {
     "files": {
@@ -167,7 +173,7 @@
       "tests/api/test_export_api.py": 9,
       "tests/api/test_fast_commit_e2e.py": 3,
       "tests/api/test_fast_mode_review_gate.py": 4,
-      "tests/api/test_forecast_api.py": 1,
+      "tests/api/test_forecast_api.py": 2,
       "tests/api/test_frontend_types_contract.py": 15,
       "tests/api/test_frontend_version_consistency.py": 5,
       "tests/api/test_gate_confirm_e2e.py": 2,
@@ -196,7 +202,7 @@
       "tests/api/test_projects_word_band.py": 11,
       "tests/api/test_projects_writing_bible.py": 3,
       "tests/api/test_promote_state_version_truth.py": 4,
-      "tests/api/test_proposals_api.py": 2,
+      "tests/api/test_proposals_api.py": 3,
       "tests/api/test_provider_test_endpoint_error_mapping.py": 4,
       "tests/api/test_quality.py": 22,
       "tests/api/test_quality_reference_list_response_contract.py": 18,
@@ -321,7 +327,7 @@
       "tests/unit/test_chapter_commit_summary_parallel.py": 13,
       "tests/unit/test_chapter_outline.py": 8,
       "tests/unit/test_chapter_reopen.py": 12,
-      "tests/unit/test_chapter_review_basic_checks.py": 18,
+      "tests/unit/test_chapter_review_basic_checks.py": 21,
       "tests/unit/test_chapter_review_critic_payload.py": 2,
       "tests/unit/test_chapter_review_genre_check.py": 6,
       "tests/unit/test_chapter_review_genre_p2.py": 8,
@@ -344,18 +350,19 @@
       "tests/unit/test_config.py": 11,
       "tests/unit/test_conftest_guards.py": 28,
       "tests/unit/test_content_sync_boundary.py": 24,
+      "tests/unit/test_content_sync_corrupt_manifest.py": 4,
       "tests/unit/test_content_sync_drift.py": 20,
       "tests/unit/test_content_sync_genre.py": 29,
       "tests/unit/test_content_sync_service.py": 21,
       "tests/unit/test_content_sync_slug.py": 16,
-      "tests/unit/test_context_budget_entries.py": 6,
+      "tests/unit/test_context_budget_entries.py": 7,
       "tests/unit/test_context_engine.py": 20,
       "tests/unit/test_context_engine_cache_dimensions.py": 7,
       "tests/unit/test_context_engine_p2.py": 13,
       "tests/unit/test_context_injection_caps.py": 5,
       "tests/unit/test_context_peek_convergence.py": 13,
       "tests/unit/test_context_preview.py": 6,
-      "tests/unit/test_context_time_point.py": 2,
+      "tests/unit/test_context_time_point.py": 3,
       "tests/unit/test_context_token_budget.py": 13,
       "tests/unit/test_continuation_adopt_provenance.py": 2,
       "tests/unit/test_ctx_b_commit_cache_invalidate_warning.py": 2,
@@ -380,7 +387,7 @@
       "tests/unit/test_delta_anchoring.py": 8,
       "tests/unit/test_delta_repair.py": 32,
       "tests/unit/test_director_planner_contract.py": 35,
-      "tests/unit/test_draft_proposals.py": 5,
+      "tests/unit/test_draft_proposals.py": 13,
       "tests/unit/test_draft_under_review.py": 9,
       "tests/unit/test_e1_character_cache_key.py": 24,
       "tests/unit/test_env_example.py": 3,
@@ -388,7 +395,7 @@
       "tests/unit/test_exporter_committed_version.py": 10,
       "tests/unit/test_fast_mode.py": 13,
       "tests/unit/test_file_size_budget.py": 4,
-      "tests/unit/test_forecast.py": 3,
+      "tests/unit/test_forecast.py": 4,
       "tests/unit/test_genre_check_report_reachability.py": 4,
       "tests/unit/test_genre_consumers_p2.py": 13,
       "tests/unit/test_genre_pack_consumption_p1b.py": 18,
@@ -414,7 +421,7 @@
       "tests/unit/test_model_router_protocol_guards.py": 10,
       "tests/unit/test_model_router_providers.py": 32,
       "tests/unit/test_mutation_harness_judgment.py": 7,
-      "tests/unit/test_mutation_probe.py": 5,
+      "tests/unit/test_mutation_probe.py": 7,
       "tests/unit/test_mutation_run_spec_jobs_guard.py": 21,
       "tests/unit/test_mutation_specs_runner.py": 5,
       "tests/unit/test_neutral_prose_fixture.py": 9,
@@ -437,7 +444,7 @@
       "tests/unit/test_prompt_selfheal.py": 10,
       "tests/unit/test_provider_empty_stream_message.py": 3,
       "tests/unit/test_quality_domain_swallow_triage.py": 5,
-      "tests/unit/test_quote_verify.py": 9,
+      "tests/unit/test_quote_verify.py": 11,
       "tests/unit/test_r1_db_path_gate.py": 26,
       "tests/unit/test_repair_policy.py": 22,
       "tests/unit/test_restore_db.py": 13,
@@ -448,6 +455,7 @@
       "tests/unit/test_rollback_character_delete.py": 5,
       "tests/unit/test_rollback_clears_chapter_summaries.py": 2,
       "tests/unit/test_runner_empty_stream_retry.py": 8,
+      "tests/unit/test_s2_forbidden_words_unification.py": 4,
       "tests/unit/test_script_backup_db_keep.py": 5,
       "tests/unit/test_script_backup_dbmaintenance_exit.py": 3,
       "tests/unit/test_script_backup_migrate_safety.py": 5,
@@ -483,7 +491,7 @@
       "tests/unit/test_sprint15_v13.py": 8,
       "tests/unit/test_startup_version_check.py": 7,
       "tests/unit/test_state_sync_drift_count.py": 4,
-      "tests/unit/test_story_state_at.py": 4,
+      "tests/unit/test_story_state_at.py": 5,
       "tests/unit/test_story_state_write_through_null_guard.py": 5,
       "tests/unit/test_structured_output.py": 57,
       "tests/unit/test_target_word_count_genre_pack.py": 8,
@@ -536,6 +544,7 @@
       "tests/workflow/test_engine_cancel.py": 12,
       "tests/workflow/test_engine_checkpoint_cap.py": 4,
       "tests/workflow/test_engine_completed_log.py": 1,
+      "tests/workflow/test_engine_non_dict_output.py": 3,
       "tests/workflow/test_engine_pause_cancel_race.py": 4,
       "tests/workflow/test_engine_recover_instance_scope.py": 6,
       "tests/workflow/test_engine_recover_interrupted.py": 4,
@@ -552,6 +561,6 @@
       "tests/workflow/test_token_budget_guard.py": 5,
       "tests/workflow/test_workflow_resume_after_crash.py": 2
     },
-    "total": 4344
+    "total": 4376
   }
 }

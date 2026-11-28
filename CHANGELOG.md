@@ -5,6 +5,33 @@
 
 ## [Unreleased]
 
+### 全量终态闸门（2026-11-28 · 全仓只读审查修复 F1~F14 收尾实测）
+
+- **交付范围**：14 项中 **13 项已实施**（Wave A：F1/F2；Wave B：F3/F5/F6/F7/F8；
+  Wave C：F9/F10/F11/F12/F13/F14），**F4 前提被亲验推翻、未实施**（证据与理由见
+  Wave B 条目第 6 条：`runner.py::_finalize_agent_run_status` 已在 adhoc run 收尾，
+  `test_agent_runtime_api.py` 既有 COMPLETED 断言 4 passed）。零迁移、零真实 LLM 调用、
+  内容仓零接触、活库业务数据零改动。
+- **pytest 全量**：**4870 passed / 1 skipped / 2 xfailed**（275.17s，`-n 20`，仓外 basetemp）。
+  首轮 2 红**全部**是新增用例后的清单快照滞后（`test_test_inventory_conservation`），
+  业务测试零失败；`check_test_inventory.py --update --reason "2026-11-28 全仓只读审查修复（Wave A/B/C 14 项）"`
+  后快照 → **pytest 4376 / vitest 943**，复核 `[一致]`、清单三例 3 passed。
+- **契约/lint**：`export_openapi.py --check` **OK（121 paths / 161 schemas）**；
+  ruff `All checks passed!`。
+- **前端**：`npx tsc -b` 零错；`npx vitest run` **957 passed（75 文件）**；
+  `npm run build` 通过（dist 生成，chunk 体积告警为既有）。
+- **端到端/状态**：`scripts/smoke_e2e.py` **PASS**（全链 10 组断言 + `[state-sync] SYNC OK`）；
+  `check_state_sync.py --db data/novelos.db` **SYNC OK**（只读）。
+- **突变**：`validate_specs.py` **98 文件 / 508 条 / 0 问题**；
+  `run_spec.py --all --changed --changed-since f50d810` 串行 **68 条全 CAUGHT、无存活/无中止**
+  （含前端 F14 vitest 2 例红）；`--all --precheck` 同口径 508/0。
+- **树指纹**：跑测前/后均 **880 文件 / `ed577a1c9214979954ca846af90f4c65a44f888ac7d98fe948f92a551eab9b76`**，
+  **逐位一致**；残留清点 `*.mutbak*` **0**、源码 `MUTATION-` **0**。
+- **风险登记**：`builders_common/common.py` **1490 → 1495 行（余 5）**，已登记 AGENTS 坑区；
+  另沉淀「审查报告/方案前提必须先亲验」一条（F4 案例）。
+- **提交**：三波三个独立 commit（`5f8dff9` Wave A / `bcf5885` Wave B / `ff1b910` Wave C），
+  本条目与清单快照、AGENTS 登记一并作为收尾提交。
+
 ### Fixed（2026-11-28 · 全仓只读审查修复 · Wave C：F9/F10/F11/F12/F13/F14）
 
 1. **F9 节点返回非 Mapping ⇒ run 永久 RUNNING**（`workflow_runtime/engine.py`）：节点成功
