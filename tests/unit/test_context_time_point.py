@@ -119,6 +119,23 @@ def test_writer_input_uses_state_before_target_chapter(tmp_path: Path):
     assert "story_state_time_point" not in payload4
 
 
+def test_writer_input_for_first_chapter_uses_genesis_state(tmp_path: Path):
+    """重产第 1 章：角色状态必须是 genesis（写前）态，不能是全书最新态。"""
+    db_path, project_id, character_id, chapters, svc = _setup(tmp_path)
+    _commit_location(svc, chapters[1], 1, character_id, "A")
+    _commit_location(svc, chapters[2], 2, character_id, "B")
+    _commit_location(svc, chapters[3], 3, character_id, "C")
+
+    payload1 = build_writer_input(db_path, chapters[1], {}, relevance_trim=False)
+    excerpt = next(
+        c for c in payload1["character_state_excerpts"] if c.get("character_id") == character_id
+    )
+    assert excerpt["current_state"].get("location") != "A"
+    assert payload1["story_state_time_point"]["chapter_no"] == 1
+    assert payload1["story_state_time_point"]["mode"] == "before"
+    assert payload1["story_state_time_point"]["state_version"] == 0
+
+
 def test_director_input_same_time_point_rule(tmp_path: Path):
     db_path, project_id, character_id, chapters, svc = _setup(tmp_path)
     _commit_location(svc, chapters[1], 1, character_id, "A")

@@ -177,7 +177,10 @@ def get_state_at_chapter(
             per_chapter[int(c["chapter_number"])] = c
 
         if not per_chapter:
-            initial = build_initial_state(conn, project_id)
+            # 「写第 1 章之前」≠ 空项目：项目可能已有 ch1 及后章提交，
+            # 此时必须回到 genesis 快照；直接 build_initial_state 会读到
+            # 领域表当前最新态（已含后章变化）。
+            initial, _base_version = _baseline_state(conn, project_id)
             initial["state_version"] = 0
             return {
                 "project_id": project_id,

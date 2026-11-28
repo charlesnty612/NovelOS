@@ -5,6 +5,28 @@
 
 ## [Unreleased]
 
+### Fixed（2026-11-28 · 全仓只读审查修复 · Wave A：F1/F2 高危正确性）
+
+1. **F1 时点状态 `before(1)` 返回最新态**（`story_state/time_point.py:179-193`）：`if not per_chapter`
+   分支原直接 `build_initial_state`（按领域表 `MAX(state_version)` 组装）⇒ 第 1 章提交后
+   「写第 1 章之前」读到的是**当前最新状态**（含 ch1 及后章变化），重产第 1 章的 writer 会拿到
+   全书终局角色态。改为复用 `_baseline_state()`（genesis 快照；无快照才回落 `build_initial_state`），
+   保持 `state_version=0 / basis="initial" / replayed=False` 契约不变。
+   判别：`test_story_state_at.py::test_state_before_first_chapter_excludes_chapter_one_delta`
+   （断言 location 正文不含 "A"、ch2 事件不出现，不再只断言标签）+
+   `test_context_time_point.py::test_writer_input_for_first_chapter_uses_genesis_state`（装配层）。
+   突变规格 `r1128_time_point.py::F1-M1` 已实跑 **CAUGHT**。
+2. **F2 引文核验文末截断 `IndexError`**（`chapter_review/quote_verify.py:111,202`）：L3 模糊匹配
+   把「引文全长」传给 `_span_from_normalized`，候选窗在正文末尾被截断时 `idx_map` 越界 ⇒
+   `IndexError` 被评审宽捕获后**整段 critic 降级 failed**（一条近义引文吞掉全部 issues）。
+   改为传递实际窗口长度 `win_len`，并在 `_span_from_normalized` 加防御 clamp。
+   判别：`test_quote_verify.py::test_fuzzy_quote_truncated_at_draft_end_does_not_crash` +
+   `test_span_from_normalized_clamps_out_of_range_window`；突变 `r1128_quote_verify.py::F2-M1`
+   已实跑 **CAUGHT**。
+3. **Wave A 局部门禁实测**：`test_story_state_at / test_context_time_point / test_quote_verify`
+   **19 passed**；ruff 改动面 `All checks passed!`；`test_file_size_budget` 4 passed；
+   突变 precheck `494 条 / 问题 0 处`；两条新规格串行实跑全 CAUGHT、无存活。
+
 ### Fixed（2026-11-25 · 竞品对标全量闸门：清单/契约同步 + 对抗审查自捕）
 
 1. **清单/契约同步**（首轮全量 16 红全部是「新增面未登记」，无业务逻辑失败）：

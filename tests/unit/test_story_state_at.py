@@ -234,3 +234,20 @@ def test_state_before_first_chapter_is_initial(tmp_path: Path):
     _submit_and_commit(svc, _delta(new_id("dlt"), ch1, 1, character_id=character_id, location="A"))
     again = get_state_at_chapter(db_path, project_id, 1, mode="before")
     assert again["state_version"] == 0
+
+
+def test_state_before_first_chapter_excludes_chapter_one_delta(tmp_path: Path):
+    """「写第 1 章之前」必须是 genesis 态，不能读到第 1 章（及后章）的最新领域态。"""
+    db_path, project_id, character_id, ch1, ch2, ch3, svc = _setup(tmp_path)
+    _submit_and_commit(svc, _delta(new_id("dlt"), ch1, 1, character_id=character_id, location="A"))
+    event2 = new_id("evt")
+    _submit_and_commit(svc, _delta(new_id("dlt"), ch2, 2, character_id=character_id, event_id=event2))
+
+    before_1 = get_state_at_chapter(db_path, project_id, 1, mode="before")
+    char = next(c for c in before_1["state"]["characters"] if c["character_id"] == character_id)
+    # 第 1 章写下的 location="A" 不得出现在「第 1 章之前」
+    assert char["current_state"].get("location") != "A"
+    # 第 2 章才发生的事件同样不得出现
+    assert event2 not in (before_1["state"]["events"] or {})
+    assert before_1["basis"] == "initial"
+    assert before_1["state_version"] == 0

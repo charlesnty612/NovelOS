@@ -74,6 +74,25 @@ def test_short_quote_skips_fuzzy() -> None:
     assert v.match_mode == "unmatched"
 
 
+def test_fuzzy_quote_truncated_at_draft_end_does_not_crash() -> None:
+    """引文落在正文末尾、候选窗被截断时仍应 fuzzy 命中，且不得越界。"""
+    quote = "一二三四五六七八九十甲乙丙丁戊己庚辛壬癸"
+    draft = "前言前言" + quote[:17]
+    v = verify_quote(draft, quote)
+    assert v.verified is True
+    assert v.match_mode == "fuzzy"
+    start, end = v.span or (-1, -1)
+    assert v.matched_excerpt == draft[start:end]
+    assert end <= len(draft)
+
+
+def test_span_from_normalized_clamps_out_of_range_window() -> None:
+    """防御层：即使调用方传入越过规范化串的窗口长度，也不得越界。"""
+    from packages.workflows.chapter_review.quote_verify import _span_from_normalized
+
+    assert _span_from_normalized([0, 1, 2], 1, 99) == (1, 3)
+
+
 def test_annotate_issue_writes_verification_fields() -> None:
     issue = {"quote": "他握着刀的手却没有一丝颤抖", "severity": "warning"}
     v = annotate_issue(issue, _DRAFT)

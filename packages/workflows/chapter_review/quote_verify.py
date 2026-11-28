@@ -106,9 +106,15 @@ def _normalize_with_map(text: str, *, drop_spaces: bool = False) -> tuple[str, l
 def _span_from_normalized(
     idx_map: list[int], norm_start: int, norm_len: int
 ) -> tuple[int, int]:
-    """把规范化串上的命中区间映射回原文区间（末端取最后一个字符索引 +1）。"""
-    start = idx_map[norm_start]
-    end = idx_map[norm_start + norm_len - 1] + 1
+    """把规范化串上的命中区间映射回原文区间（末端取最后一个字符索引 +1）。
+
+    调用方保证 ``norm_start``/``norm_len`` 来自规范化串；但仍做防御 clamp：
+    L3 在正文末尾截断候选窗时，``norm_start + norm_len`` 可能越过 ``idx_map``。
+    """
+    if not idx_map or norm_len <= 0:
+        raise ValueError("empty idx_map or non-positive norm_len")
+    start = idx_map[max(0, min(norm_start, len(idx_map) - 1))]
+    end = idx_map[max(0, min(norm_start + norm_len - 1, len(idx_map) - 1))] + 1
     return start, end
 
 
@@ -181,7 +187,7 @@ def verify_quote(
             norm_quote[mid:mid + _SEED_LEN],
             norm_quote[-_SEED_LEN:],
         }
-        best: tuple[float, int] | None = None
+        best: tuple[float, int, int] | None = None
         for seed in seeds:
             if len(seed) < _SEED_LEN:
                 continue
@@ -196,10 +202,10 @@ def verify_quote(
                         continue
                     ratio = difflib.SequenceMatcher(None, norm_quote, window).ratio()
                     if ratio >= fuzzy_threshold and (best is None or ratio > best[0]):
-                        best = (ratio, start)
+                        best = (ratio, start, len(window))
         if best is not None:
-            ratio, start = best
-            span = _span_from_normalized(idx_map, start, len(norm_quote))
+            ratio, start, win_len = best
+            span = _span_from_normalized(idx_map, start, win_len)
             return QuoteVerification(
                 verified=True,
                 match_mode="fuzzy",
