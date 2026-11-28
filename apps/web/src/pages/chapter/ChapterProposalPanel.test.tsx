@@ -70,4 +70,32 @@ describe('ChapterProposalPanel', () => {
     await waitFor(() => expect(proposalApi.list).toHaveBeenCalled());
     expect(screen.queryByTestId('chapter-proposal-panel')).toBeNull();
   });
+
+  it('应用后列表清空，成功提示仍然可见（F14）', async () => {
+    vi.mocked(proposalApi.list).mockResolvedValueOnce([_row]).mockResolvedValue([]);
+    vi.mocked(proposalApi.apply).mockResolvedValue({
+      proposal_id: 'prp_1',
+      status: 'applied',
+      draft_id: 'dr_3',
+      draft_version: 3,
+      applied_by: 'user:local:author',
+      merge: {},
+    });
+
+    render(<ChapterProposalPanel projectId="prj_1" chapterId="ch_2" />);
+    await waitFor(() => expect(screen.getByTestId('proposal-row')).toBeTruthy());
+    fireEvent.click(screen.getByText('应用（三向合并）'));
+
+    await waitFor(() => expect(screen.getByTestId('proposal-message')).toBeTruthy());
+    expect(screen.getByTestId('proposal-message').textContent).toContain('新建草稿 v3');
+    expect(screen.queryByTestId('proposal-row')).toBeNull();
+  });
+
+  it('加载失败时显示错误而不是静默空态（F14）', async () => {
+    vi.mocked(proposalApi.list).mockRejectedValue(new Error('network down'));
+    render(<ChapterProposalPanel projectId="prj_1" chapterId="ch_2" />);
+
+    await waitFor(() => expect(screen.getByTestId('proposal-error')).toBeTruthy());
+    expect(screen.getByTestId('proposal-error').textContent).toContain('network down');
+  });
 });

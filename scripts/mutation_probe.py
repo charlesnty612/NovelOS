@@ -318,6 +318,8 @@ def main() -> int:
         raise SystemExit("[ABORT] 锚点命中次数不是 1 ⇒ 未施加任何改动")
 
     before = sha256(target)
+    exit_code = 0
+    restore_ok = True
     try:
         # 替换文本的行尾随文件（否则 CRLF 文件会被塞进 LF 片段）
         replacement_bytes = replacement.encode("utf-8")
@@ -330,35 +332,40 @@ def main() -> int:
         after_write = sha256(target)
         if after_write == before:
             print("[ABORT] 写入后 SHA256 未变 ⇒ 变异没生效（等于没改）")
-            return 2
-
-        code, output = run_tests(args.test, args.runner, root)
-        judge = judge_pytest_run if args.runner == "pytest" else judge_vitest_run
-        label, reason = judge(code, output)
-        failures = parse_failures(output, args.runner)
-        print(f"[退出码] {code}")
-        print(f"[判定] {label} —— {reason}")
-        print(f"[失败用例] （共 {len(failures)} 条）")
-        for f in failures:
-            print(f"   - {f}")
-        if label == JUDGE_INVALID:
-            # ⚠️ **响亮**：环境炸了 / 一个用例都没跑到 ⇒ **不是**「突变存活」，
-            # 也不是「突变被抓住」⇒ 用独立的退出码（2）告诉调用方「本次无效」。
-            print("   ⚠️ 量具不可用（环境炸了 / 没跑到用例）——**这不是**「突变存活」，请人工核对")
-            return 2
-        if not failures:
-            print("   ⚠️ 未从输出解析出失败用例名——量具侧失真，需人工看原始输出")
-        return 0 if label == JUDGE_CAUGHT else 1
+            exit_code = 2
+        else:
+            code, output = run_tests(args.test, args.runner, root)
+            judge = judge_pytest_run if args.runner == "pytest" else judge_vitest_run
+            label, reason = judge(code, output)
+            failures = parse_failures(output, args.runner)
+            print(f"[退出码] {code}")
+            print(f"[判定] {label} —— {reason}")
+            print(f"[失败用例] （共 {len(failures)} 条）")
+            for f in failures:
+                print(f"   - {f}")
+            if label == JUDGE_INVALID:
+                # ⚠️ **响亮**：环境炸了 / 一个用例都没跑到 ⇒ **不是**「突变存活」，
+                # 也不是「突变被抓住」⇒ 用独立的退出码（2）告诉调用方「本次无效」。
+                print("   ⚠️ 量具不可用（环境炸了 / 没跑到用例）——**这不是**「突变存活」，请人工核对")
+                exit_code = 2
+            else:
+                if not failures:
+                    print("   ⚠️ 未从输出解析出失败用例名——量具侧失真，需人工看原始输出")
+                exit_code = 0 if label == JUDGE_CAUGHT else 1
     finally:
         # ⚠️ **字节级还原**：原字节回写 ⇒ 还原后 SHA 与前值**逐位一致**
         # （含行尾；这是旧实现做不到的那一条）。
         target.write_bytes(original_bytes)
         restored = sha256(target)
-        ok = restored == before
-        print(f"[还原] SHA {restored[:16]} == 前值 {before[:16]} ? {ok}")
-        if not ok:
+        restore_ok = restored == before
+        print(f"[还原] SHA {restored[:16]} == 前值 {before[:16]} ? {restore_ok}")
+        if not restore_ok:
             print("[ABORT] 还原校验失败 ⇒ 源文件可能处于改动态，请手工核对！")
-            return 3
+    # F12（2026-11-28）：还原告警/返回值移到 try/finally 之后——旧实现从 finally
+    # `return 3` 会**吞掉** try 内正在传播的异常（如 run_tests 抛 RuntimeError）。
+    if not restore_ok:
+        return 3
+    return exit_code
 
 
 if __name__ == "__main__":

@@ -5,6 +5,57 @@
 
 ## [Unreleased]
 
+### Fixed（2026-11-28 · 全仓只读审查修复 · Wave C：F9/F10/F11/F12/F13/F14）
+
+1. **F9 节点返回非 Mapping ⇒ run 永久 RUNNING**（`workflow_runtime/engine.py`）：节点成功
+   分支的 `ctx.update(output)` 在节点 `try` **之外**执行 ⇒ 字符串/列表输出抛
+   `TypeError/ValueError` 外溢到 `_run_nodes_safe`（只 log）⇒ 节点行 COMPLETED、run 停在
+   RUNNING（resume/轮询都救不回）。改为：成功路径先校验 `isinstance(output, Mapping)`，
+   非 Mapping 直接节点行 FAILED + run 收尾 FAILED；`_run_nodes_safe` 再补一层兜底
+   `_finalize_run(FAILED)`（异常仍在日志后继续抛出，不二次写库覆盖）。
+   判别：`tests/workflow/test_engine_non_dict_output.py` 3 条（非 Mapping / 线程外溢 /
+   空 dict 反例）。突变 `F9-M1/M2` **CAUGHT**。
+2. **F10 真裁后预算标记仍报裁剪前结论**（`builders_common/common.py::_attach_assembly_meta`）：
+   `NOVELOS_CONTEXT_BUDGET_ENFORCE=1` 删掉 dropped 键后，payload 实际已在预算内，
+   但 `token_budget_exceeded` / `budget.within_budget` 仍是裁剪前的值 ⇒ 前端「超预算」
+   提示与真实体积矛盾。改为按 `enforced_tokens` 重算两项（并保留原
+   `if meta["token_budget_exceeded"]:` 行，`g9_token_budget.py` 锚点不动）。
+   判别：`test_context_budget_entries.py::test_enforce_recomputes_budget_flags_on_actual_payload`。
+   突变 `F10-M1` **CAUGHT**。⚠️ 文件 **1490 → 1495 行**（净增 5，留 5 行余量）。
+3. **F11 `target<1200` 时 `edge_distance` 为负 ⇒ 所有出带误报 error**
+   （`chapter_review/pipeline.py`）：`floor=1200` 把 `band_low` 抬到 target 之上时
+   `target - band_low` 为负，`edge_deviation > 负数` 恒真。改为：`band_low >= target` 时
+   按 `max(1, round(band_low*(1-low_ratio)))` 重锚（默认 180 字），误差文案改正向
+   「below band_low … 下限容差」，不出现负数字样；上侧 `band_high <= target` 同理按
+   `high_ratio-1` 重锚；常规 `target=2000` 阈值/文案逐字不变。
+   判别：`test_chapter_review_basic_checks.py` 3 条（1100 不误报 / 950 报错且无负数 /
+   2000 回归）。突变 `F11-M1` **CAUGHT**。
+4. **F12 `mutation_probe.py` 的 `finally: return 3` 吞异常**：`run_tests` 抛
+   `RuntimeError` 时，`finally` 的 `return 3` 会**替换**正在传播的异常（探针静默变成
+   「还原失败」退出码，真实故障消失）。改为 `exit_code`/`restore_ok` 变量 +
+   `finally` 只还原/打印（**原样保留** `target.write_bytes(original_bytes)` /
+   `restored = sha256(target)` 两行 ⇒ `l12::MP-1` 锚点不动），`try/finally` 之后
+   `if not restore_ok: return 3` 再 `return exit_code`。
+   判别：`test_mutation_probe.py` 2 条（异常传播且文件已还原 / 无异常但还原失败返 3）；
+   `l12_mutation_probe.py` 的 MP-1/2/3 实跑仍全 **CAUGHT**。
+5. **F13 预报 select TOCTOU**（`domain/chapter/forecast.py::select_branch`）：旧实现先
+   `get_forecast`（独立连接读 stale）再开写事务 ⇒ 两次读之间正史可推进，校验通过后仍写入，
+   `forced_stale` 记旧读数。改为单连接 `BEGIN IMMEDIATE` 事务内完成
+   「读预报行 → 算 `current_version/is_stale` → 校验 → 写 outline + selected」，
+   异常 `rollback`；`forced_stale` 严格等于事务内实测值。
+   判别：`test_forecast.py` 2 条（stale 拒绝零写入 / 全程仅 1 次 `get_connection`）。
+   突变 `F13-M1` **CAUGHT**。
+6. **F14 提案面板列表清空即整体消失**（`ChapterProposalPanel.tsx`）：应用/驳回最后一个
+   提案后 `rows=[]` ⇒ `if (!loaded || rows.length === 0) return null` 把刚设置的
+   成功/失败提示一起吞掉；`load()` 的 `catch` 也只 `setRows([])` 静默成空态。改为：
+   空列表但仍有 `message/error` 时保留面板（标题行仅在 `rows.length>0` 显示）；
+   加载失败写入 `error`。判别：`ChapterProposalPanel.test.tsx` 新增 2 条（清空后提示可见 /
+   加载失败可见）。突变 `F14-M1` **CAUGHT**（vitest 2 例红）。
+7. **Wave C 局部门禁实测**：Wave C 相关 11 文件合跑 **94 passed**（含
+   `test_file_size_budget`）；ruff `All checks passed!`；`npx tsc -b` 零错；
+   `r1128_wave_c.py` 6 条突变串行实跑全 **CAUGHT**、无存活；`l12_mutation_probe.py`
+   MP-1/2/3 复跑全 **CAUGHT**。
+
 ### Fixed（2026-11-28 · 全仓只读审查修复 · Wave B：F3/F5/F6/F7/F8）
 
 1. **F3 写路径禁词收单点**（原审查 §二）：`context_engine/writer_input.py` 与

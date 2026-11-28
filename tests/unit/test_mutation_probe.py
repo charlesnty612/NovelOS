@@ -16,9 +16,12 @@
 
 from __future__ import annotations
 
+import importlib.util
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "mutation_probe.py"
 
@@ -196,3 +199,73 @@ def test_probe_restores_the_file_byte_for_byte(tmp_path):
     assert "[还原] SHA" in out and "? True" in out, out
     # ⚠️ 钉在**字节**上（``read_text`` 会把 CRLF 归一成 LF ⇒ 看不见漂移）
     assert (root / "target.py").read_bytes() == TARGET_BODY_LF
+
+
+# ---------------------------------------------------------------------------
+# F12（2026-11-28）：finally 内的 return 3 不得吞掉 try 内传播的异常
+# ---------------------------------------------------------------------------
+
+
+def _load_probe():
+    spec = importlib.util.spec_from_file_location("mutation_probe_f12", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _probe_argv(root: Path) -> list[str]:
+    return [
+        "mutation_probe.py",
+        "--root", str(root),
+        "--target", "target.py",
+        "--anchor", "VALUE = 1",
+        "--replacement", "VALUE = 2",
+        "--test", "test_probe_target.py",
+        "--runner", "pytest",
+    ]
+
+
+def test_run_tests_exception_propagates_even_if_restore_fails(tmp_path, monkeypatch):
+    """run_tests 抛错 + 还原校验失败 ⇒ RuntimeError 必须向外传播（旧实现被 return 3 吞掉）。"""
+    module = _load_probe()
+    root = _mini_repo(tmp_path)
+    before_bytes = (root / "target.py").read_bytes()
+    real_sha = module.sha256
+
+    calls = {"n": 0}
+
+    def flaky_sha(path):
+        calls["n"] += 1
+        return real_sha(path) if calls["n"] == 1 else "bad-restore"
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(module, "sha256", flaky_sha)
+    monkeypatch.setattr(module, "run_tests", boom)
+    monkeypatch.setattr(sys, "argv", _probe_argv(root))
+
+    with pytest.raises(RuntimeError, match="boom"):
+        module.main()
+
+    # finally 仍必须还原（异常传播 ≠ 留下改动态）
+    assert (root / "target.py").read_bytes() == before_bytes
+
+
+def test_restore_failure_without_exception_returns_3(tmp_path, monkeypatch):
+    """run_tests 正常返回但还原校验失败 ⇒ main() 仍返回 3。"""
+    module = _load_probe()
+    root = _mini_repo(tmp_path)
+    real_sha = module.sha256
+    calls = {"n": 0}
+
+    def flaky_sha(path):
+        calls["n"] += 1
+        return real_sha(path) if calls["n"] == 1 else "bad-restore"
+
+    monkeypatch.setattr(module, "sha256", flaky_sha)
+    monkeypatch.setattr(module, "run_tests", lambda *_a, **_k: (1, "FAILED test_probe_target.py::test_value"))
+    monkeypatch.setattr(module, "judge_pytest_run", lambda *_a, **_k: (module.JUDGE_CAUGHT, "caught"))
+    monkeypatch.setattr(sys, "argv", _probe_argv(root))
+
+    assert module.main() == 3

@@ -176,15 +176,61 @@ def test_stale_forecast_blocks_select_by_default(tmp_path: Path):
     assert refreshed["current_state_version"] == 2
     assert refreshed["is_stale"] is True
 
+    # F13：stale 拒绝必须发生在任何写入之前（outline / forecast 状态逐位不变）
+    conn = get_connection(db_path)
+    try:
+        outline_before = conn.execute(
+            "SELECT outline_json FROM chapters WHERE chapter_id = ?", (ch2,)
+        ).fetchone()["outline_json"]
+        status_before = conn.execute(
+            "SELECT status, selected_index FROM chapter_forecasts WHERE forecast_id = ?",
+            (forecast["forecast_id"],),
+        ).fetchone()
+    finally:
+        conn.close()
+
     try:
         select_branch(db_path, project_id, forecast["forecast_id"], 0)
         raise AssertionError("stale forecast must be rejected")
     except StaleForecastError as exc:
         assert exc.base_state_version == 1 and exc.current_state_version == 2
 
+    conn = get_connection(db_path)
+    try:
+        assert conn.execute(
+            "SELECT outline_json FROM chapters WHERE chapter_id = ?", (ch2,)
+        ).fetchone()["outline_json"] == outline_before
+        after = conn.execute(
+            "SELECT status, selected_index FROM chapter_forecasts WHERE forecast_id = ?",
+            (forecast["forecast_id"],),
+        ).fetchone()
+        assert after["status"] == status_before["status"]
+        assert after["selected_index"] == status_before["selected_index"]
+    finally:
+        conn.close()
+
     forced = select_branch(db_path, project_id, forecast["forecast_id"], 0, force=True)
     assert forced["is_stale"] is True
     assert forced["outline"]["forecast"]["forced_stale"] is True
+
+
+def test_select_uses_single_connection_for_stale_check_and_write(tmp_path: Path, monkeypatch):
+    """F13：校验与写入必须在同一连接/事务内完成（旧实现先 get_forecast 再开连接）。"""
+    db_path, project_id, _ch1, ch2 = _setup(tmp_path)
+    forecast = generate_forecast(db_path, project_id, ch2, branch_count=3, llm=_fake_llm)
+
+    from packages.domain.chapter import forecast as forecast_mod
+
+    real = forecast_mod.get_connection
+    calls: list[int] = []
+
+    def counting(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(forecast_mod, "get_connection", counting)
+    forecast_mod.select_branch(db_path, project_id, forecast["forecast_id"], 0)
+    assert len(calls) == 1, f"select_branch 开了 {len(calls)} 次连接（要求恰好 1 次）"
 
 
 def test_missing_dimensions_are_filled_with_warnings(tmp_path: Path):

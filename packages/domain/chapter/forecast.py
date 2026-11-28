@@ -230,26 +230,34 @@ def select_branch(
     *,
     force: bool = False,
 ) -> dict[str, Any]:
-    """采纳一条分支：只写 ``chapters.outline_json``，**不动 story_states**。"""
-    forecast = get_forecast(db_path, forecast_id)
-    if forecast is None:
-        raise ForecastNotFound(forecast_id)
-    if forecast["project_id"] != project_id:
-        raise ForecastNotFound(forecast_id)
-    if forecast["is_stale"] and not force:
-        raise StaleForecastError(
-            int(forecast["base_state_version"]), int(forecast["current_state_version"])
-        )
-    branches = forecast["branches"]
-    if not (0 <= int(branch_index) < len(branches)):
-        raise ValueError(f"branch_index out of range: {branch_index}")
+    """采纳一条分支：只写 ``chapters.outline_json``，**不动 story_states**。
 
-    branch = branches[int(branch_index)]
+    F13（2026-11-28）：stale 校验与写入必须在**同一个** ``BEGIN IMMEDIATE`` 事务内——
+    旧实现先 ``get_forecast``（另一条连接）再开写事务 ⇒ 两条读之间正史可推进，
+    校验通过后仍写入，``forced_stale`` 记的也是旧读数（TOCTOU）。
+    """
     conn = get_connection(db_path)
     try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT * FROM chapter_forecasts WHERE forecast_id = ?", (forecast_id,)
+        ).fetchone()
+        if row is None or row["project_id"] != project_id:
+            raise ForecastNotFound(forecast_id)
+        base_version = int(row["base_state_version"])
+        current_version = _latest_state_version(conn, row["project_id"])
+        is_stale = base_version != current_version
+        if is_stale and not force:
+            raise StaleForecastError(base_version, current_version)
+
+        branches = _load_json(row["branches_json"]) or []
+        if not (0 <= int(branch_index) < len(branches)):
+            raise ValueError(f"branch_index out of range: {branch_index}")
+        branch = branches[int(branch_index)]
+
         chapter = conn.execute(
             "SELECT outline_json FROM chapters WHERE chapter_id = ? AND project_id = ?",
-            (forecast["chapter_id"], project_id),
+            (row["chapter_id"], project_id),
         ).fetchone()
         if chapter is None:
             raise ForecastNotFound(forecast_id)
@@ -262,12 +270,12 @@ def select_branch(
             "title": branch.get("title"),
             "summary": branch.get("summary"),
             "beats": branch.get("beats"),
-            "base_state_version": forecast["base_state_version"],
-            "forced_stale": bool(forecast["is_stale"]),
+            "base_state_version": base_version,
+            "forced_stale": bool(is_stale),
         }
         conn.execute(
             "UPDATE chapters SET outline_json = ?, updated_at = ? WHERE chapter_id = ?",
-            (json.dumps(outline, ensure_ascii=False), now_iso(), forecast["chapter_id"]),
+            (json.dumps(outline, ensure_ascii=False), now_iso(), row["chapter_id"]),
         )
         conn.execute(
             "UPDATE chapter_forecasts SET selected_index = ?, status = 'selected' "
@@ -275,14 +283,17 @@ def select_branch(
             (int(branch_index), forecast_id),
         )
         conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
     finally:
         conn.close()
     return {
         "forecast_id": forecast_id,
-        "chapter_id": forecast["chapter_id"],
+        "chapter_id": row["chapter_id"],
         "branch_index": int(branch_index),
         "outline": outline,
-        "is_stale": forecast["is_stale"],
+        "is_stale": is_stale,
     }
 
 

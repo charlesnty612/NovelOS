@@ -35,8 +35,10 @@ export function ChapterProposalPanel({
   const load = useCallback(async () => {
     try {
       setRows(await proposalApi.list(projectId, chapterId, 'pending'));
-    } catch {
+    } catch (e) {
+      // F14（2026-11-28）：加载失败不能静默成「无提案」空态——否则用户看不出是失败。
       setRows([]);
+      setError(`加载提案失败：${(e as Error).message}`);
     } finally {
       setLoaded(true);
     }
@@ -77,13 +79,16 @@ export function ChapterProposalPanel({
     }
   }
 
-  if (!loaded || rows.length === 0) return null;
+  // F14（2026-11-28）：列表清空但仍有成功/失败提示时不得整体消失（否则提示被吞）。
+  if (!loaded || (rows.length === 0 && !message && !error)) return null;
 
   return (
     <div className="chapter-proposal-panel" data-testid="chapter-proposal-panel">
-      <div className="small">
-        <strong>待处理修改提案（{rows.length}）</strong>
-      </div>
+      {rows.length > 0 ? (
+        <div className="small">
+          <strong>待处理修改提案（{rows.length}）</strong>
+        </div>
+      ) : null}
       {rows.map((row) => (
         <div key={row.proposal_id} className="chapter-proposal-row" data-testid="proposal-row">
           <div className="muted small">

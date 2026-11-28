@@ -314,8 +314,9 @@ def _basic_checks_node(ctx: dict[str, Any]) -> dict[str, Any]:
     # - error：带外偏离超过**该侧带边缘到 target 的距离**（默认 0.85/1.15 ⇒ 偏离 target 超
     #   ±30%，与改造前逐值一致；带越宽则 error 阈值同步放宽）。
     # classify 既出 visible_chars（word_count）又出 band / status / deviation_pct，避免重复调用。
+    band_cfg = resolve_band_config(word_band_overrides)
     classify = classify_prose_length(
-        prose, target, **resolve_band_config(word_band_overrides),
+        prose, target, **band_cfg,
     )
     word_count = classify["visible_chars"]
     deviation_pct = classify["deviation_pct"]
@@ -323,10 +324,24 @@ def _basic_checks_node(ctx: dict[str, Any]) -> dict[str, Any]:
     within_range = classify["status"] == "in_band"
     # 带外偏离幅度（带内恒 0）与该侧 error 阈值（band 边缘到 target 的距离）
     edge_deviation = max(0, band_low - word_count, word_count - band_high)
+    # F11（2026-11-28）：floor 把 band_low 抬到 target 以上（如 target=1000、
+    # band_low=1200）时 `target - band_low` 为负 ⇒ 任何出带都误报 error；
+    # 此时按下限比例重锚（默认 low_ratio=0.85 ⇒ 容差 180 字）。上侧同理。
+    lower_reanchored = word_count < band_low and band_low >= target
     if word_count < band_low:
-        edge_distance = target - band_low
+        if band_low < target:
+            edge_distance = target - band_low
+        else:
+            edge_distance = max(
+                1, round(band_low * max(0.0, 1.0 - float(band_cfg["low_ratio"])))
+            )
     elif word_count > band_high:
-        edge_distance = band_high - target
+        if band_high > target:
+            edge_distance = band_high - target
+        else:
+            edge_distance = max(
+                1, round(band_high * max(0.0, float(band_cfg["high_ratio"]) - 1.0))
+            )
     else:
         edge_distance = 0
     over_band = edge_deviation > edge_distance
@@ -367,14 +382,22 @@ def _basic_checks_node(ctx: dict[str, Any]) -> dict[str, Any]:
         # 带外偏离超过该侧带边缘到 target 的距离：error 级条目，供 author_review /
         # 前端 reviewer UI 消费（与 signing_check/quality_gate 的阻断语义对齐——
         # errors 不阻断 run，但在 review UI 上以「严重」色渲染，作者可见）。
-        errors.append({
-            "rule_id": "W-LEN-DEVIATION",
-            "severity": "error",
-            "message": (
+        if lower_reanchored:
+            # F11：正向描述，绝不出现「target -200 字」这类负数字样。
+            len_msg = (
+                f"[W-LEN-DEVIATION] visible={word_count} target={target} "
+                f"below band_low {band_low} by {edge_deviation} 字 > 下限容差 {edge_distance} 字"
+            )
+        else:
+            len_msg = (
                 f"[W-LEN-DEVIATION] visible={word_count} target={target} "
                 f"deviation={deviation_pct:+.1f}% beyond band {band_low}~{band_high} "
                 f"by {edge_deviation} 字 > 带边缘距 target {edge_distance} 字"
-            ),
+            )
+        errors.append({
+            "rule_id": "W-LEN-DEVIATION",
+            "severity": "error",
+            "message": len_msg,
             "word_band": {"low": band_low, "high": band_high},
             "visible_chars": word_count,
             "target": target,

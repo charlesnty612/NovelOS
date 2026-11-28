@@ -48,6 +48,7 @@ from __future__ import annotations
 import sqlite3
 import threading
 import time
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Callable
 
@@ -422,8 +423,21 @@ class WorkflowEngine:
                 ctx=ctx,
                 start_index=start_index,
             )
-        except BaseException:  # noqa: BLE001
+        except BaseException as exc:  # noqa: BLE001
             log.exception("workflow run %s background thread crashed", run_id)
+            # F9（2026-11-28）：_run_nodes 之外的异常（如非 Mapping 输出在旧实现里
+            # 从 ctx.update 外溢）曾让 run 永久停在 RUNNING。兜底收尾 FAILED；
+            # _finalize_run 自带状态守卫，已终态的 run 不受影响。
+            try:
+                self._finalize_run(
+                    run_id,
+                    status="FAILED",
+                    ctx=ctx,
+                    current_node=None,
+                    error=f"background thread crashed: {type(exc).__name__}: {exc}",
+                )
+            except Exception:  # noqa: BLE001
+                log.exception("workflow run %s fallback finalize FAILED also failed", run_id)
 
     # -------------------------------------------------------------- resume
     def resume(
@@ -778,14 +792,29 @@ class WorkflowEngine:
             # 节点成功：合并输出进 ctx
             if output is None:
                 output = {}
+            latency = int((time.monotonic() - t0) * 1000)
+            if not isinstance(output, Mapping):
+                # F9（2026-11-28）：``ctx.update(<非 Mapping>)`` 会抛 TypeError/ValueError，
+                # 而该异常发生在节点 try 之外 ⇒ 外溢到 ``_run_nodes_safe`` ⇒ 节点行
+                # COMPLETED、run 永久 RUNNING。非 Mapping 输出按节点失败处理。
+                err = f"node output must be a mapping, got {type(output).__name__}"
+                self._update_node_row(
+                    node_run_id, status="FAILED", output=None, latency_ms=latency, error=err
+                )
+                self._finalize_run(
+                    run_id, status="FAILED", ctx=ctx, current_node=node.node_id, error=err
+                )
+                log.error(
+                    "workflow run %s node %s %s; finalized as FAILED",
+                    run_id, node.node_id, err,
+                )
+                return
             # 即便最终被取消，节点 fn 仍可能已调过 LLM 拿到产出——探针 2 在
             # checkpoint 前丢弃该 output；此处先把 output 暂存 ctx 但不写
             # workflow_runs.checkpoint_json（探针 2 命中时跳过 _update_run_checkpoint）。
             # 保留 ctx 是为 COMPLETED 路径写 checkpoint 时不丢上下文。
             ctx[node.node_id] = output
             ctx.update(output)  # 顶层 key 直接 merge，便于跨节点引用
-
-            latency = int((time.monotonic() - t0) * 1000)
 
             # 协作式取消探针 2（checkpoint 前）：run 已 CANCELLED → 节点标
             # FAILED（携带 error='cancelled by user' 区分真实失败）+ 丢弃

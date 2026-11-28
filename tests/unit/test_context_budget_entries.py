@@ -130,6 +130,25 @@ def test_enforce_env_removes_dropped_keys_from_payload(monkeypatch):
     assert "enforced" not in out2["_assembly_meta"]["budget"]
 
 
+def test_enforce_recomputes_budget_flags_on_actual_payload(monkeypatch):
+    """F10（2026-11-28）：真裁后 ``token_budget_exceeded`` / ``within_budget`` 必须
+    按**实际** payload 重算——旧实现保留裁剪前结论（payload 已在预算内却仍报超）。"""
+    payload = {
+        "agent": "director",
+        "chapter": {"chapter_id": "ch_1"},
+        "huge": ["x" * 28000],
+        "huge2": ["y" * 50000],
+    }
+    monkeypatch.setenv("NOVELOS_CONTEXT_BUDGET_ENFORCE", "1")
+    out = _attach_assembly_meta(payload)
+    meta = out["_assembly_meta"]
+
+    assert meta["estimate_tokens"] > _ASSEMBLY_TOKEN_BUDGET  # 裁剪前确实超
+    assert meta["estimate_tokens_enforced"] <= _ASSEMBLY_TOKEN_BUDGET
+    assert meta["token_budget_exceeded"] is False
+    assert meta["budget"]["within_budget"] is True
+
+
 def test_preview_collects_dropped_from_all_agents():
     director = {
         "_assembly_meta": {

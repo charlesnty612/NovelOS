@@ -181,9 +181,14 @@ def _attach_assembly_meta(
         for item in allocation.dropped:
             payload.pop(str(item.get("entry_id") or ""), None)
         meta["budget"]["enforced"] = True
-        meta["estimate_tokens_enforced"] = _estimate_tokens(
+        enforced_tokens = _estimate_tokens(
             {k: v for k, v in payload.items() if k != "_assembly_meta"}
         )
+        meta["estimate_tokens_enforced"] = enforced_tokens
+        # F10（2026-11-28）：真裁后 meta 必须按**实际**体积重算——否则 payload 已
+        # 在预算内，``token_budget_exceeded`` / ``within_budget`` 仍保留裁剪前的结论。
+        meta["token_budget_exceeded"] = enforced_tokens > _ASSEMBLY_TOKEN_BUDGET
+        meta["budget"]["within_budget"] = not meta["token_budget_exceeded"]
     if summary_truncated is not None:
         meta["summary_truncated"] = bool(summary_truncated)
     payload["_assembly_meta"] = meta

@@ -363,6 +363,62 @@ def test_boundary_in_band_center_visible_1700(tmp_path: Path):
     assert rep["warnings"] == []
     assert rep["errors"] == []
 
+
+# ---------------------------------------------------------------------------
+# F11（2026-11-28）：target 低于 floor 时下限容差重锚（不误报、不出负数文案）
+# ---------------------------------------------------------------------------
+
+
+def test_short_target_floor_raised_low_no_false_error(tmp_path: Path):
+    """target=1000 ⇒ band_low=1200（floor 抬高）；visible=1100 仅差 100 字
+    < 下限容差 180 ⇒ 只 warning，不得误报 error。"""
+    db_path = _fresh_db(tmp_path)
+    pid = _insert_project(db_path)
+    cid = _insert_chapter(db_path, pid)
+    _insert_draft(db_path, cid, neutral_prose(1100))
+    ctx = {"db_path": db_path, "chapter_id": cid, "target_word_count": 1000}
+    rep = _basic_checks_node(ctx)["review_report"]
+    assert rep["word_band"] == {"low": 1200, "high": 1200}
+    assert rep["within_range"] is False
+    assert len(rep["warnings"]) == 1
+    assert rep["errors"] == [], rep["errors"]
+
+
+def test_short_target_floor_raised_low_error_message_has_no_negative(tmp_path: Path):
+    """visible=950（差 250 字 > 180）⇒ error；文案是正向「下限容差」且不含负数。"""
+    db_path = _fresh_db(tmp_path)
+    pid = _insert_project(db_path)
+    cid = _insert_chapter(db_path, pid)
+    _insert_draft(db_path, cid, neutral_prose(950))
+    ctx = {"db_path": db_path, "chapter_id": cid, "target_word_count": 1000}
+    rep = _basic_checks_node(ctx)["review_report"]
+    assert len(rep["errors"]) == 1
+    err = rep["errors"][0]
+    assert err["rule_id"] == "W-LEN-DEVIATION"
+    assert "下限容差 180 字" in err["message"]
+    assert "-200" not in err["message"]
+    assert "带边缘距 target" not in err["message"]
+
+
+def test_normal_target_error_message_and_threshold_unchanged(tmp_path: Path):
+    """target=2000 常规场景回归：阈值仍是 ±300，文案仍是「带边缘距 target」。"""
+    db_path = _fresh_db(tmp_path)
+    pid = _insert_project(db_path)
+    cid = _insert_chapter(db_path, pid)
+
+    _insert_draft(db_path, cid, neutral_prose(1390))
+    ctx = {"db_path": db_path, "chapter_id": cid, "target_word_count": 2000}
+    rep = _basic_checks_node(ctx)["review_report"]
+    assert len(rep["errors"]) == 1
+    assert "带边缘距 target 300 字" in rep["errors"][0]["message"]
+
+    cid2 = _insert_chapter(db_path, pid, number=2)
+    _insert_draft(db_path, cid2, neutral_prose(1710))
+    ctx2 = {"db_path": db_path, "chapter_id": cid2, "target_word_count": 2000}
+    rep2 = _basic_checks_node(ctx2)["review_report"]
+    assert rep2["errors"] == []
+
+
 # ---------------------------------------------------------------------------
 # V3.8：去 AI 味确定性检测集成
 # ---------------------------------------------------------------------------
