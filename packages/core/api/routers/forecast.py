@@ -58,15 +58,47 @@ def _db(request: Request) -> str:
     "/projects/{project_id}/chapters/{chapter_id}/forecast",
     response_model=ForecastResponse,
     status_code=201,
+    responses={
+        404: {"description": "章节不存在"},
+        422: {"description": "模型未配置"},
+        502: {"description": "provider 错误或模型输出不合规（含非法 JSON / 缺 branches）"},
+    },
 )
 def create_forecast(
     project_id: str, chapter_id: str, body: ForecastGenerateRequest, request: Request
 ) -> dict[str, Any]:
+    from packages.core.agent_runtime import AgentOutputError, PromptNotFoundError
+    from packages.core.model_router import ModelNotConfiguredError, ProviderError
     from packages.domain.chapter.forecast import generate_forecast
 
-    result = generate_forecast(
-        _db(request), project_id, chapter_id, branch_count=body.branch_count
-    )
+    try:
+        result = generate_forecast(
+            _db(request), project_id, chapter_id, branch_count=body.branch_count
+        )
+    except PromptNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ModelNotConfiguredError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except ProviderError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail={
+                "error": "provider_error",
+                "message": str(exc),
+                "status_code": exc.status_code,
+            },
+        ) from exc
+    except AgentOutputError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail={"error": "agent_output_invalid", "message": str(exc)},
+        ) from exc
+    except ValueError as exc:
+        # _parse_branches 的非法 JSON / 缺 branches；branch_count 越界已由 Pydantic 拦成 422。
+        raise HTTPException(
+            status_code=502,
+            detail={"error": "agent_output_invalid", "message": str(exc)},
+        ) from exc
     if result is None:
         raise HTTPException(status_code=404, detail=f"chapter {chapter_id!r} not found")
     return result

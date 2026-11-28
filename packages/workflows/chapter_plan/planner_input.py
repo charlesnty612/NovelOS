@@ -27,7 +27,11 @@ from packages.core.context_engine.builders_common import (
     _genre_pack_excerpt,
     _skill_excerpt,
 )
-from packages.core.context_engine.forbidden_words import DEFAULT_FORBIDDEN_WORDS
+from packages.core.context_engine.forbidden_words import (
+    DEFAULT_FORBIDDEN_WORDS,
+    load_forbidden_words_for_chapter,
+    merge_forbidden_words,
+)
 from packages.core.db import get_connection, is_missing_schema_error
 from packages.core.quality.wordcount import DEFAULT_TARGET_WORD_COUNT
 
@@ -192,11 +196,19 @@ def collect_planner_context(db_path: str, chapter_id: str) -> dict[str, Any]:
         conn.close()
 
     project_id = chap_row["project_id"] if chap_row else None
-    style_constraints = (
+    style_constraints = dict(
         load_project_style_constraints(db_path, project_id)
         if project_id
         else dict(SCENE_PLANNER_DEFAULT_STYLE)
     )
+    # S2 禁词单点（2026-11-28 F3）：plan 侧与写路径同源（默认 ∪ 题材包）。
+    # 不复用 load_project_style_constraints 的返回值（真实迁移库无此表 ⇒ 恒默认），
+    # 只在其上补禁词维度；任何读失败由 load_forbidden_words_for_chapter 内部回退。
+    if chapter_id:
+        style_constraints["forbidden_words"] = merge_forbidden_words(
+            style_constraints.get("forbidden_words"),
+            load_forbidden_words_for_chapter(db_path, chapter_id),
+        )
     return {
         "project_id": project_id,
         "chapter_id": chapter_id,

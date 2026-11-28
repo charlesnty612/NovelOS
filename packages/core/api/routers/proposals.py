@@ -152,6 +152,7 @@ def reject_draft_proposal(
     request: Request,
 ) -> dict[str, Any]:
     from packages.domain.chapter.proposals import (
+        ProposalConflictError,
         ProposalNotFound,
         get_proposal,
         reject_proposal,
@@ -171,3 +172,5 @@ def reject_draft_proposal(
         )
     except ProposalNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ProposalConflictError as exc:
+        raise HTTPException(status_code=409, detail=exc.detail) from exc

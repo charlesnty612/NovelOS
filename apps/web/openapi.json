@@ -2009,15 +2009,14 @@
               }
             }
           },
+          "404": {
+            "description": "章节不存在"
+          },
           "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
+            "description": "模型未配置"
+          },
+          "502": {
+            "description": "provider 错误或模型输出不合规（含非法 JSON / 缺 branches）"
           }
         }
       }

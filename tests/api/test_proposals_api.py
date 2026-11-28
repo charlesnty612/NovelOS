@@ -125,3 +125,46 @@ def test_apply_on_non_editable_chapter_is_409_not_500(tmp_path: Path):
             assert applied.json()["detail"]["code"] == "chapter_status_not_allowed"
 
     asyncio.run(_run())
+
+
+def test_reject_applied_proposal_returns_409_and_keeps_status(tmp_path: Path):
+    """F6（2026-11-28）：非 pending 驳回必须 409，且 applied_* 审计列逐位不变。"""
+    app = _create_app(tmp_path)
+    db_path = app.state.settings.db_path
+    project_id = ProjectService(db_path).create(ProjectCreate(name="提案驳回"))["project_id"]
+    chapter_id = _chapter(db_path, project_id)
+    ChapterService(db_path).create_draft(chapter_id, "原文。", created_by="human")
+
+    async def _run() -> None:
+        async with _make_client(app) as client:
+            created = await client.post(
+                f"/api/projects/{project_id}/chapters/{chapter_id}/proposals",
+                json={"content": "提案新文。"},
+            )
+            proposal_id = created.json()["proposal_id"]
+
+            applied = await client.post(
+                f"/api/projects/{project_id}/chapters/{chapter_id}/proposals/{proposal_id}/apply",
+                json={"merge_strategy": "strict", "applied_by": "user:local:author"},
+            )
+            assert applied.status_code == 200, applied.text
+            before = (await client.get(
+                f"/api/projects/{project_id}/chapters/{chapter_id}/proposals"
+            )).json()[0]
+
+            rejected = await client.post(
+                f"/api/projects/{project_id}/chapters/{chapter_id}/proposals/{proposal_id}/reject",
+                json={"rejected_by": "user:local"},
+            )
+            assert rejected.status_code == 409, rejected.text
+            assert rejected.json()["detail"]["code"] == "proposal_not_pending"
+
+            after = (await client.get(
+                f"/api/projects/{project_id}/chapters/{chapter_id}/proposals"
+            )).json()[0]
+            assert after["status"] == "applied"
+            assert after["applied_by"] == before["applied_by"]
+            assert after["applied_at"] == before["applied_at"]
+            assert after["applied_draft_version"] == before["applied_draft_version"]
+
+    asyncio.run(_run())

@@ -91,7 +91,6 @@ from .quote_verify import (
     summarize_verifications,
 )
 
-DEFAULT_FORBIDDEN_WORDS = ["仿佛", "如同", "本章目标"]
 _CRITIC_PROMPT_VERSION = "critic:v1"
 _DEEP_REVIEWER_PROMPT_VERSION = "deep_reviewer:v1"
 # 单章目标字数（V3.9 批次 5.1；题材包驱动 2026-09-14）：解析单点 =

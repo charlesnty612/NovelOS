@@ -1078,6 +1078,7 @@ class ContentSyncService:
         base_slug = derive_slug(name, project_id)
 
         slug: str | None = None
+        corrupt_manifests: list[Path] = []
         if self.content_dir.exists():
             for child in self.content_dir.iterdir():
                 if not child.is_dir():
@@ -1087,11 +1088,20 @@ class ContentSyncService:
                     continue
                 try:
                     existing = Manifest.from_dict(json.loads(mp.read_text(encoding="utf-8")))
-                except Exception:  # noqa: BLE001
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("content_sync: 忽略不可解析的 manifest %s：%s", mp, exc)
+                    corrupt_manifests.append(mp)
                     continue
                 if existing.project_id == project_id:
                     slug = child.name
                     break
+        if slug is None and corrupt_manifests:
+            # 无法证明没有别的目录属于本项目 ⇒ 宁可不写，也不要分叉出重复书目录。
+            paths = "、".join(str(p) for p in corrupt_manifests)
+            raise ValueError(
+                f"内容仓存在损坏的 manifest.json（{paths}），无法确认项目 {project_id!r} "
+                "的归属目录；请先修复或移走损坏文件再推送"
+            )
         if slug is None:
             slug = unique_slug(base_slug, self.content_dir)
 

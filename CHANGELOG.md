@@ -5,6 +5,51 @@
 
 ## [Unreleased]
 
+### Fixed（2026-11-28 · 全仓只读审查修复 · Wave B：F3/F5/F6/F7/F8）
+
+1. **F3 写路径禁词收单点**（原审查 §二）：`context_engine/writer_input.py` 与
+   `chapter_plan/planner_input.py` 各自维护固定默认禁词，**不并题材包绑定** ⇒ 同一个项目
+   初稿与计划看到两份清单；`chapter_review/pipeline.py:94` 的 `DEFAULT_FORBIDDEN_WORDS`
+   是**死常量**（无消费方）仍被当作"统一来源"误读。改为 writer / planner 都经
+   `forbidden_words.merge_forbidden_words(默认, 题材包)` 单点合并（复用已载入的
+   `genre_pack_inject`，零新增连接），并删除死常量。
+   判别：`tests/unit/test_s2_forbidden_words_unification.py` 4 条（full+paged / planner+loader /
+   unbound 项目不误注入 / 死常量已消失）。突变 `F3-W-M1` / `F3-P-M1` 实跑 **CAUGHT**。
+2. **F5 空 base 的三路合并静默降级**（原审查 §五）：`_paragraphs("")` 原返回 `[""]`
+   ⇒ `merge_three_way` 认为 base 非空 ⇒ `base_degraded` 恒 False，且 current 为空时
+   拼出前导 `"\n\n"`。改为空/纯空白返回 `[]`（`base_degraded=True` 可达），并加 4 条单测。
+   突变 `F5-M1` **CAUGHT**。
+3. **F6 驳回已应用提案会改写应用审计**（原审查 §五）：`reject_proposal` 只有 UPDATE
+   `SET status='rejected'`，无状态守卫 ⇒ applied 提案可被"驳回"且 `applied_by/applied_at`
+   被无条件覆盖（审计失真）。改为 SELECT 状态守卫 + `UPDATE ... AND status='pending'`
+   双防线，非 pending 抛 `ProposalConflictError(code='proposal_not_pending')`，
+   **不再写 `applied_*` 列**；路由映射 409。判别：单测 4 条 + API
+   `test_reject_applied_proposal_returns_409_and_keeps_status`（审计列逐位不变）。
+   突变 `F6-M1` / `F6-M2` **CAUGHT**。
+4. **F7 预报生成端点异常裸 500**（原审查 §六）：`create_forecast` 未接
+   `PromptNotFoundError / ModelNotConfiguredError / ProviderError / AgentOutputError / ValueError`
+   ⇒ 模型未配置、provider 失败、输出非 JSON 全部漏成 500（调用方无法区分可重试与配置错误）。
+   映射：404 / 422 / 502(`{"error":"provider_error",...status_code}`) /
+   502(`{"error":"agent_output_invalid"}`)，并补 `responses={404,422,502}` 文档声明。
+   判别：`test_forecast_api.py` 参数化 5 例（含 provider status_code 透传）。突变 `F7-M1` **CAUGHT**。
+5. **F8 损坏 manifest 导致内容仓分叉**（原审查 §七）：`_prepare_book_dir` 对不可解析的
+   `manifest.json` 一律 `continue` ⇒ 同一项目已有健康目录时仍会按 slug 再建一份；
+   且失败静默。改为：损坏项记 WARNING 列表；**只有"健康目录已匹配"才复用**，
+   否则有损坏即 `ValueError` 拒绝新建（失败发生在建目录之前）。
+   判别：`tests/unit/test_content_sync_corrupt_manifest.py` 4 条（健康复用 / 无匹配拒绝且零残留 /
+   他项目 + 损坏也拒绝 / 干净目录行为不变）。突变 `F8-M1` / `F8-M2` **CAUGHT**。
+6. **F4（调度 run 收尾）先验判断被推翻，未实施**：方案要求补 `finish_adhoc_run`，但
+   `agent_runtime/runner.py::_finalize_agent_run_status` 在 `node_run_id is None` 时**已经**
+   把 run 收尾为 COMPLETED/FAILED（`tests/integration/test_agent_runtime_api.py` 既有
+   `workflow_runs.status == "COMPLETED"` 断言实测 4 passed）⇒ "永久 RUNNING 幽灵行"前提不成立，
+   改动属冗余。已回滚全部四处试探改动、不留死代码；审查报告与方案原文不改写，
+   本条即留痕（AGENTS「先验判断被推翻必须留痕」）。
+7. **Wave B 局部门禁实测**：F3/F5/F6/F7/F8 相关 12 文件合跑 **167 passed**（含
+   `test_file_size_budget` / `test_migrations`）；ruff `All checks passed!`；
+   `export_openapi.py --check` 漂移已修（重新生成 **121 paths / 161 schemas**，
+   `types.generated.ts` 无变化）；突变 precheck **97 文件 / 502 条 / 问题 0 处**，
+   `r1128_forbidden_words` + `r1128_wave_b2` 共 8 条串行实跑全 **CAUGHT**、无存活。
+
 ### Fixed（2026-11-28 · 全仓只读审查修复 · Wave A：F1/F2 高危正确性）
 
 1. **F1 时点状态 `before(1)` 返回最新态**（`story_state/time_point.py:179-193`）：`if not per_chapter`

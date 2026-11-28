@@ -52,7 +52,10 @@ def _sha256(text: str) -> str:
 
 
 def _paragraphs(text: str) -> list[str]:
-    return [p for p in (text or "").split("\n\n")]
+    """按空行切段；整体为空 / 纯空白返回 ``[]``（不能返回 ``[""]``，否则 ``base_degraded`` 恒假）。"""
+    if not text or not text.strip():
+        return []
+    return text.split("\n\n")
 
 
 def merge_three_way(base: str, proposed: str, current: str) -> dict[str, Any]:
@@ -324,6 +327,12 @@ def apply_proposal(
 
 
 def reject_proposal(db_path: str, proposal_id: str, *, rejected_by: str = "user:local") -> dict[str, Any]:
+    """驳回一条 **pending** 提案（原子守卫，零迁移）。
+
+    非 pending（applied / rejected / superseded）→ ``ProposalConflictError``，
+    且**不再改写** ``applied_by / applied_at``（那两列只属于「应用」审计语义）。
+    ``rejected_by`` 形参保留兼容既有调用方，但零迁移方案下不落独立列。
+    """
     conn = get_connection(db_path)
     try:
         row = conn.execute(
@@ -331,11 +340,28 @@ def reject_proposal(db_path: str, proposal_id: str, *, rejected_by: str = "user:
         ).fetchone()
         if row is None:
             raise ProposalNotFound(proposal_id)
-        conn.execute(
-            "UPDATE draft_proposals SET status = 'rejected', applied_by = ?, applied_at = ? "
-            "WHERE proposal_id = ?",
-            (rejected_by, now_iso(), proposal_id),
+        if row["status"] != STATUS_PENDING:
+            raise ProposalConflictError(
+                {
+                    "code": "proposal_not_pending",
+                    "proposal_id": proposal_id,
+                    "status": row["status"],
+                    "hint": "只能驳回 pending 状态的提案",
+                }
+            )
+        cur = conn.execute(
+            "UPDATE draft_proposals SET status = 'rejected' "
+            "WHERE proposal_id = ? AND status = 'pending'",
+            (proposal_id,),
         )
+        if cur.rowcount == 0:
+            raise ProposalConflictError(
+                {
+                    "code": "proposal_not_pending",
+                    "proposal_id": proposal_id,
+                    "hint": "提案状态已被并发修改",
+                }
+            )
         conn.commit()
     finally:
         conn.close()

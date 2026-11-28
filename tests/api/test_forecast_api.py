@@ -8,8 +8,12 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
+import pytest
+
+from packages.core.agent_runtime import AgentOutputError, PromptNotFoundError
 from packages.core.db import get_connection
 from packages.core.ids import new_id, now_iso
+from packages.core.model_router import ModelNotConfiguredError, ProviderError
 from packages.core.story_state import StoryStateService
 from packages.domain.project.models import ProjectCreate
 from packages.domain.project.service import ProjectService
@@ -117,3 +121,43 @@ def test_forecast_api_generate_select_and_stale(tmp_path: Path, monkeypatch):
             assert conflict.json()["detail"]["code"] == "forecast_stale"
 
     asyncio.run(_run_stale())
+
+
+@pytest.mark.parametrize(
+    ("exc_factory", "expected_status", "expected_error"),
+    [
+        (lambda: ProviderError("mock", "boom", status_code=503), 502, "provider_error"),
+        (lambda: AgentOutputError("bad output"), 502, "agent_output_invalid"),
+        (lambda: ValueError("forecast output is not valid JSON"), 502, "agent_output_invalid"),
+        (lambda: ModelNotConfiguredError("narrative_forecaster"), 422, None),
+        (lambda: PromptNotFoundError("narrative_forecaster"), 404, None),
+    ],
+)
+def test_create_forecast_maps_agent_errors(
+    tmp_path: Path, monkeypatch, exc_factory, expected_status, expected_error
+):
+    """F7（2026-11-28）：模型/解析失败必须是 502/422/404，不能裸 500。"""
+    app = _create_app(tmp_path)
+    db_path = app.state.settings.db_path
+    project_id = ProjectService(db_path).create(ProjectCreate(name="预报错误映射"))["project_id"]
+    chapter_id = _chapter(db_path, project_id, 1)
+    StoryStateService(db_path).init_genesis(project_id, chapter_id)
+
+    def boom(payload, db):
+        raise exc_factory()
+
+    monkeypatch.setattr("packages.domain.chapter.forecast._default_llm", boom)
+
+    async def _run() -> None:
+        async with _make_client(app) as client:
+            resp = await client.post(
+                f"/api/projects/{project_id}/chapters/{chapter_id}/forecast",
+                json={"branch_count": 3},
+            )
+            assert resp.status_code == expected_status, resp.text
+            if expected_error is not None:
+                assert resp.json()["detail"]["error"] == expected_error
+            if expected_error == "provider_error":
+                assert resp.json()["detail"]["status_code"] == 503
+
+    asyncio.run(_run())

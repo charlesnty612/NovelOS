@@ -62,6 +62,7 @@ from .canon import (
 from .director_input import (
     _recall_passages,
 )
+from .forbidden_words import merge_forbidden_words
 from .relevance import (
     _apply_relevance_trim,
     _resolve_relevance_trim,
@@ -264,6 +265,17 @@ def _build_writer_input_uncached(
     # 无覆盖（None / 列缺失 / JSON 非法）→ resolve_band_config(None) 返回模块默认，
     # word_band(...) 输出与原硬编码 word_band(target_word_count) 逐字段一致。
     _wb_low, _wb_high = word_band(target_word_count, **resolve_band_config(word_band_overrides))
+    # S2 禁词单点（2026-11-28 F3）：writer 的 ``forbidden_words`` 必须是
+    # 默认 ∪ 题材包，而不是只有硬编码默认——否则同一章在 writer / polisher /
+    # review 三处收到三套禁词。题材包已在上面载入（零新增连接）。
+    pack_style = (
+        genre_pack_inject.get("style_constraints")
+        if isinstance(genre_pack_inject, dict)
+        else None
+    )
+    pack_forbidden = (
+        pack_style.get("forbidden_words") if isinstance(pack_style, dict) else None
+    )
     payload: dict[str, Any] = {
         "agent": "writer",
         "prompt_version": prompt_label,
@@ -271,7 +283,12 @@ def _build_writer_input_uncached(
             "your_visibility": ["WRITER", "PUBLIC", "VISIBLE"],
             "forbidden_kinds": ["HIDDEN"],
         },
-        "style_constraints": dict(_DEFAULT_STYLE_CONSTRAINTS),
+        "style_constraints": {
+            **dict(_DEFAULT_STYLE_CONSTRAINTS),
+            "forbidden_words": merge_forbidden_words(
+                _DEFAULT_STYLE_CONSTRAINTS["forbidden_words"], pack_forbidden
+            ),
+        },
         "chapter": {
             "title": chapter.get("title"),
             "target_word_count": target_word_count,
