@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "name": "novelos-workbench",
+  "displayName": "NovelOS 写作工作台",
+  "version": "1.0.0",
+  "description": "连接本地 NovelOS 的小说写作工作台：计划、写作、审校、提交与导出。",
+  "author": "User",
+  "icon": "icon.png",
+  "category": "Other",
+  "exampleQueries": [],
+  "apps": [],
+  "mcpServers": [],
+  "skills": []
+}

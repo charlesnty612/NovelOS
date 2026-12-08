@@ -1,0 +1,15 @@
+{
+  "name": "novelos-workbench",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "mcode": {
+    "schemaVersion": 2,
+    "miniApp": "./miniapp/miniapp.json"
+  },
+  "scripts": {
+    "build": "cd app && node ./node_modules/vite/bin/vite.js build",
+    "typecheck": "node ./app/node_modules/typescript/bin/tsc --noEmit -p app/tsconfig.json"
+  },
+  "devDeps": {}
+}
