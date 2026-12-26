@@ -95,6 +95,19 @@ describe('NovelOS v2 Workbench', () => {
   let lastDraftBody: unknown = null;
   let currentTrends: Array<Record<string, unknown>> = [];
   let currentProposals = [SAMPLE_PROPOSAL];
+  let currentVolumes: Array<Record<string, unknown>> = [];
+  let currentCritiques: Array<Record<string, unknown>> = [];
+  let currentVersions: Array<Record<string, unknown>> = [
+    {
+      id: 'ver_1',
+      chapter_id: 'ch_1',
+      content: '门闩轻轻合上，铜铃沉默无声。沈砚收起镊子。',
+      word_count: 20,
+      source: 'ai_revise',
+      note: 'AI 定向精修',
+      created_at: '2026-12-26T08:25:00+00:00',
+    },
+  ];
   let currentProfiles = [
     {
       id: 'prof_minimax',
@@ -178,6 +191,8 @@ describe('NovelOS v2 Workbench', () => {
       },
     ];
     currentProposals = [SAMPLE_PROPOSAL];
+    currentVolumes = [];
+    currentCritiques = [];
     currentProfiles = currentProfiles.map((p, i) => ({
       ...p,
       is_active: i === 0,
@@ -351,6 +366,7 @@ describe('NovelOS v2 Workbench', () => {
       if (url === '/api/books/book_1' && method === 'GET') {
         return jsonResponse({
           book: SAMPLE_BOOK,
+          volumes: currentVolumes,
           characters: [
             {
               id: 'chr_1',
@@ -376,6 +392,111 @@ describe('NovelOS v2 Workbench', () => {
             },
           ],
         });
+      }
+      if (url.startsWith('/api/books/book_1/find') && method === 'GET') {
+        return jsonResponse({
+          book_id: 'book_1',
+          query: '铜铃',
+          case_sensitive: true,
+          use_regex: false,
+          include_titles: false,
+          total_matches: 1,
+          matched_chapters: 1,
+          chapters: [
+            {
+              chapter_id: 'ch_1',
+              chapter_no: 1,
+              title: '表盖里的死人',
+              match_count: 1,
+              matches: [
+                {
+                  field: 'content',
+                  start: 7,
+                  end: 9,
+                  match: '铜铃',
+                  before: '门闩撞上墙，',
+                  after: '在梁下晃了两下。',
+                },
+              ],
+            },
+          ],
+        });
+      }
+      if (url === '/api/books/book_1/replace' && method === 'POST') {
+        const body = JSON.parse(String(init?.body || '{}'));
+        return jsonResponse({
+          book_id: 'book_1',
+          dry_run: Boolean(body.dry_run),
+          total_replacements: 1,
+          updated_chapters: 1,
+          backup_filename: body.dry_run ? undefined : 'novelos_v2_20261227_010000_pre_replace.db',
+          chapters: [{ chapter_id: 'ch_1', chapter_no: 1, title: '表盖里的死人', replacements: 1 }],
+        });
+      }
+      if ((url.startsWith('/api/books/book_1/stats') || url.startsWith('/api/stats')) && method === 'GET') {
+        return jsonResponse({
+          book_id: url.includes('book_1') ? 'book_1' : null,
+          days: 30,
+          daily_word_goal: 3000,
+          total_words: 26,
+          chapter_count: 1,
+          completed_chapters: 0,
+          today_words_added: 1200,
+          today_net_words: 1200,
+          today_edits: 3,
+          today_progress_pct: 40.0,
+          period_words_added: 1200,
+          streak_days: 2,
+          daily: Array.from({ length: 30 }, (_, i) => ({
+            date: `2026-12-${String(i + 1).padStart(2, '0')}`,
+            words_added: i === 29 ? 1200 : 0,
+            words_deleted: 0,
+            net_words: i === 29 ? 1200 : 0,
+            edits_count: i === 29 ? 3 : 0,
+          })),
+        });
+      }
+      if (url === '/api/backups' && method === 'GET') {
+        return jsonResponse({
+          backups: [
+            {
+              filename: 'novelos_v2_20261227_005500_daily.db',
+              path: 'data/backups/novelos_v2_20261227_005500_daily.db',
+              size_bytes: 196608,
+              tag: 'daily',
+              created_at: '2026-12-27T00:55:00+00:00',
+            },
+          ],
+        });
+      }
+      if (url === '/api/backups' && method === 'POST') {
+        return jsonResponse({
+          filename: 'novelos_v2_20261227_010500_manual.db',
+          path: 'data/backups/novelos_v2_20261227_010500_manual.db',
+          size_bytes: 204800,
+          tag: 'manual',
+          created_at: '2026-12-27T01:05:00+00:00',
+        });
+      }
+      if (url === '/api/books/book_1/bootstrap-memory' && method === 'POST') {
+        return sseResponse([
+          { type: 'stage', stage: 'bootstrapping', message: '正在分析前 1 章正文…' },
+          {
+            type: 'done',
+            result: {
+              book_id: 'book_1',
+              scanned_chapters: [1],
+              applied: {
+                book_fields_updated: 1,
+                characters: 2,
+                lore: 1,
+                threads: 1,
+                chapter_summaries: 1,
+              },
+              overview: { book: SAMPLE_BOOK, volumes: [], characters: [], lore: [], threads: [], chapters: [] },
+            },
+          },
+        ]);
       }
       if (url === '/api/books/book_1/usage' && method === 'GET') {
         usageCalls += 1;
@@ -475,6 +596,63 @@ describe('NovelOS v2 Workbench', () => {
           { type: 'thinking', text: '检查铜铃细节与开场节奏' },
           { type: 'done', result: critiquePayload },
         ]);
+      }
+      if (url === '/api/books/book_1/volumes' && method === 'POST') {
+        const body = JSON.parse(String(init?.body || '{}'));
+        const vol = {
+          id: `vol_${currentVolumes.length + 1}`,
+          book_id: 'book_1',
+          volume_no: currentVolumes.length + 1,
+          title: body.title || '新分卷',
+          goal: body.goal || '',
+          summary: body.summary || '',
+          chapter_count: 0,
+          word_count: 0,
+          created_at: '2026-12-26T08:30:00+00:00',
+          updated_at: '2026-12-26T08:30:00+00:00',
+        };
+        currentVolumes = [...currentVolumes, vol];
+        return jsonResponse(vol, 201);
+      }
+      if (url === '/api/books/import/preview' && method === 'POST') {
+        return jsonResponse({
+          title: '导入测试书',
+          premise: '旧城奇案',
+          volumes: [{ volume_no: 1, title: '起风卷' }],
+          chapter_count: 2,
+          total_words: 120,
+          chapters: [
+            { chapter_no: 1, title: '敲门', word_count: 60, volume_index: 0, excerpt: '雨夜有人敲门。' },
+            { chapter_no: 2, title: '铜锁', word_count: 60, volume_index: 0, excerpt: '锁眼里全是铁锈。' },
+          ],
+          warnings: [],
+        });
+      }
+      if (url === '/api/books/import' && method === 'POST') {
+        return jsonResponse(
+          {
+            book: SAMPLE_BOOK,
+            volumes: [],
+            chapters: [],
+            imported_chapters: 2,
+            total_words: 120,
+          },
+          201,
+        );
+      }
+      if (url.startsWith('/api/chapters/ch_1/critiques') && method === 'GET') {
+        return jsonResponse(currentCritiques);
+      }
+      if (url === '/api/chapters/ch_1/versions' && method === 'GET') {
+        return jsonResponse(currentVersions);
+      }
+      if (url === '/api/chapters/ch_1/versions/ver_1/restore' && method === 'POST') {
+        return jsonResponse({
+          ...SAMPLE_CHAPTER,
+          content: currentVersions[0].content,
+          word_count: currentVersions[0].word_count,
+          updated_at: '2026-12-26T08:42:00+00:00',
+        });
       }
       if (url === '/api/chapters/ch_1/memory/proposals' && method === 'GET') {
         return jsonResponse(currentProposals);
@@ -843,6 +1021,114 @@ describe('NovelOS v2 Workbench', () => {
     await waitFor(() => {
       expect(lastDraftBody).toMatchObject({ mode: 'revise' });
       expect((lastDraftBody as { instruction?: string })?.instruction).toContain('收紧铜铃镜头');
+    });
+
+    // Post-revise diff banner appears and opens paragraph DiffModal
+    expect(await screen.findByTestId('revise-diff-banner')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '逐段对比 / 精细采纳' }));
+    expect(await screen.findByTestId('diff-modal')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /保留原稿/ }));
+    await user.click(screen.getByRole('button', { name: '按勾选应用' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('prose-editor')).toHaveValue(SAMPLE_CHAPTER.content);
+    });
+  });
+
+  it('loads persisted critique history, opens version diff modal, creates volume, and imports manuscript', async () => {
+    currentCritiques = [
+      {
+        id: 'crt_saved_1',
+        book_id: 'book_1',
+        chapter_id: 'ch_1',
+        focus: '开场',
+        model: 'MiniMax-M4',
+        created_at: '2026-12-26T08:20:00+00:00',
+        critique: {
+          overall_verdict: '已落库的历史审读总评',
+          opening_hook: { score: '强', comment: '够冷冽' },
+          pacing_and_ending_hook: { score: '中', comment: '钩子偏轻' },
+          top_3_fixes: ['强化末尾反转'],
+        },
+      },
+    ];
+    const user = userEvent.setup();
+    render(<App />);
+
+    // Import modal preview -> commit flow from LibraryView
+    await user.click(screen.getAllByRole('button', { name: /导入旧稿/ })[0]);
+    expect(await screen.findByTestId('import-book-modal')).toBeInTheDocument();
+    await user.type(screen.getByLabelText(/稿件内容/), '第一章 敲门\n门外有人。');
+    await user.click(screen.getByRole('button', { name: '预览拆章' }));
+    expect(await screen.findByTestId('import-preview-card')).toHaveTextContent('导入测试书');
+    await user.click(screen.getByRole('button', { name: '确认导入' }));
+    await screen.findByTestId('prose-editor');
+
+    // Create volume in LeftSidebar
+    await user.click(screen.getByRole('button', { name: '+ 分卷' }));
+    const volCard = await screen.findByTestId('volume-editor-card');
+    expect(volCard).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '保存分卷' }));
+    expect(await screen.findByTestId('volume-group-1')).toBeInTheDocument();
+
+    // Version history shows Chinese label for ai_revise & opens DiffModal
+    await user.click(screen.getByRole('button', { name: '版本历史' }));
+    expect(await screen.findByText('AI定向改稿')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '对比' }));
+    expect(await screen.findByTestId('diff-modal')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '确认恢复此版本' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('prose-editor')).toHaveValue('门闩轻轻合上，铜铃沉默无声。沈砚收起镊子。');
+    });
+
+    // Persisted critique loads automatically when switching to 审读 tab
+    await user.click(screen.getByRole('button', { name: '审读' }));
+    expect(await screen.findByTestId('critique-history-select')).toBeInTheDocument();
+    expect(await screen.findByText('已落库的历史审读总评')).toBeInTheDocument();
+  });
+
+  it('supports inline char diff, full-book search/replace, writing stats/backup, and AI bootstrap', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByTestId('book-card-book_1'));
+    await screen.findByTestId('prose-editor');
+
+    // Inline character/word-level diff highlighting in DiffModal
+    await user.click(screen.getByRole('button', { name: '版本历史' }));
+    await user.click(await screen.findByRole('button', { name: '对比' }));
+    const diffModal = await screen.findByTestId('diff-modal');
+    expect(diffModal.querySelector('del.diff-inline-del')).not.toBeNull();
+    expect(diffModal.querySelector('ins.diff-inline-ins')).not.toBeNull();
+    await user.click(screen.getByRole('button', { name: '取消' }));
+
+    // Full-book Search & Replace modal
+    await user.click(screen.getByTestId('open-search-replace-btn'));
+    expect(await screen.findByTestId('search-replace-modal')).toBeInTheDocument();
+    await user.type(screen.getByTestId('sr-find-input'), '铜铃');
+    await user.type(screen.getByTestId('sr-replace-input'), '银铃');
+    await user.click(screen.getByTestId('sr-find-btn'));
+    expect(await screen.findByTestId('sr-results-card')).toHaveTextContent('共命中 1 处');
+    await user.click(screen.getByTestId('sr-replace-btn'));
+    await waitFor(() => {
+      expect(screen.getByText(/已自动备份/)).toBeInTheDocument();
+    });
+    await user.click(screen.getByRole('button', { name: '关闭' }));
+
+    // Writing Stats & Backup modal
+    await user.click(screen.getByTestId('open-stats-btn'));
+    expect(await screen.findByTestId('writing-stats-modal')).toBeInTheDocument();
+    expect(await screen.findByTestId('writing-heatmap')).toBeInTheDocument();
+    expect(screen.getByText(/连续 2 天/)).toBeInTheDocument();
+    await user.click(screen.getByTestId('create-backup-btn'));
+    await waitFor(() => {
+      expect(screen.getByText(/已备份数据库/)).toBeInTheDocument();
+    });
+    await user.click(screen.getByRole('button', { name: '关闭' }));
+
+    // AI reverse-engineering button inside Bible tab
+    await user.click(screen.getByRole('button', { name: '圣经' }));
+    await user.click(await screen.findByTestId('bible-bootstrap-btn'));
+    await waitFor(() => {
+      expect(screen.getByText(/逆向建档完成：角色 2/)).toBeInTheDocument();
     });
   });
 });

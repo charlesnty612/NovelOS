@@ -11,6 +11,7 @@ from .db import (
     commit_memory,
     create_chapter,
     get_book,
+    get_book_overview,
     get_chapter,
     get_conn,
     get_llm_settings,
@@ -23,12 +24,18 @@ from .db import (
     log_usage,
     resolve_search_credentials,
     save_chapter_content,
+    update_book,
     update_chapter,
+    upsert_character,
+    upsert_lore,
+    upsert_thread,
     upsert_trend,
 )
 from .llm import LLMClient, strip_think
+from .longform import get_volume, save_chapter_critique, upsert_character_state_snapshot, upsert_volume
 from .prompts import (
     BATCH_PLANNER_SYSTEM,
+    BOOTSTRAP_MEMORY_SYSTEM,
     BRAINSTORM_SYSTEM,
     CONTINUE_WRITER_ADDON,
     CRITIQUE_SYSTEM,
@@ -40,6 +47,7 @@ from .prompts import (
     TREND_EXPAND_SYSTEM,
     TREND_MASHUP_SYSTEM,
     TREND_SYNTHESIS_SYSTEM,
+    VOLUME_SUMMARY_SYSTEM,
     WRITER_SYSTEM,
 )
 from .trends import fetch_trends_with_search, save_raw_rss_signals
@@ -642,14 +650,23 @@ def stream_critique_chapter(
     if done_ev is None:
         raise RuntimeError("毒舌审读流意外结束")
     data = done_ev["data"]
-    _record_usage(
-        db_path, ch["book_id"], chapter_id, "critique", llm.model,
-        done_ev["usage"], done_ev["duration_ms"], metrics=done_ev.get("metrics"),
-    )
+    conn = get_conn(db_path)
+    try:
+        critique_record = save_chapter_critique(
+            conn, ch["book_id"], chapter_id, focus.strip(), data, llm.model, commit=False
+        )
+        log_usage(
+            conn, ch["book_id"], chapter_id, "critique", llm.model,
+            done_ev["usage"], done_ev["duration_ms"], metrics=done_ev.get("metrics"),
+        )
+        conn.commit()
+    finally:
+        conn.close()
     yield {
         "type": "done",
         "result": {
             "critique": data,
+            "critique_record": critique_record,
             "usage": done_ev["usage"],
             "duration_ms": done_ev["duration_ms"],
             "metrics": done_ev.get("metrics"),
@@ -907,6 +924,7 @@ def mashup_trend_pitches(
     )
 
 
+
 def stream_refresh_live_trends(
     db_path: str,
     *,
@@ -1098,6 +1116,7 @@ def refresh_live_trends(
             http_client=http_client,
         )
     )
+
 
 
 def stream_expand_trend_derivatives(
@@ -1308,5 +1327,312 @@ def expand_trend_derivatives(
             exclude_titles=exclude_titles,
             client=client,
             http_client=http_client,
+        )
+    )
+
+
+def stream_summarize_volume(
+    db_path: str,
+    volume_id: str,
+    *,
+    client: LLMClient | None = None,
+) -> Iterator[dict[str, Any]]:
+    conn = get_conn(db_path)
+    try:
+        vol = get_volume(conn, volume_id)
+        book = get_book(conn, vol["book_id"])
+        rows = conn.execute(
+            """
+            SELECT chapter_no, title, summary, outline, content
+            FROM chapters
+            WHERE book_id = ? AND volume_id = ?
+            ORDER BY chapter_no ASC
+            """,
+            (vol["book_id"], volume_id),
+        ).fetchall()
+    finally:
+        conn.close()
+
+    if not rows:
+        raise ValueError("本卷下暂无章节，无法生成卷级摘要")
+
+    chapter_lines: list[str] = []
+    for r in rows:
+        sm = (r["summary"] or "").strip()
+        if not sm:
+            ol = (r["outline"] or "").strip()
+            ct = (r["content"] or "").strip()
+            if ol:
+                sm = f"（细纲）{ol[:220]}"
+            elif ct:
+                sm = f"（正文节选）{ct[:120]} …… {ct[-120:]}" if len(ct) > 260 else f"（正文节选）{ct}"
+            else:
+                sm = "（暂无内容）"
+        chapter_lines.append(f"- 第{r['chapter_no']}章《{r['title'] or '未命名'}》：{sm}")
+
+    user_prompt = (
+        f"书名：《{book['title']}》\n"
+        f"分卷：第{vol['volume_no']}卷《{vol['title'] or '未命名'}》\n"
+        + (f"本卷主线目标：{vol['goal'].strip()}\n" if (vol.get("goal") or "").strip() else "")
+        + "\n本卷章节脉络：\n"
+        + "\n".join(chapter_lines)
+        + "\n\n请提炼 180-320 字精炼【分卷总览摘要】。"
+    )
+    yield {"type": "stage", "stage": "summarizing_volume", "message": f"正在提炼第 {vol['volume_no']} 卷总览摘要…"}
+    llm = client or get_client(db_path)
+    done_ev: dict[str, Any] | None = None
+    for ev in llm.stream_chat(
+        [
+            {"role": "system", "content": VOLUME_SUMMARY_SYSTEM},
+            {"role": "user", "content": user_prompt},
+        ],
+        temperature=0.35,
+        max_tokens=max(llm.max_tokens, 16384),
+    ):
+        if ev["type"] == "done":
+            done_ev = ev
+        else:
+            yield ev
+    if done_ev is None:
+        raise RuntimeError("分卷摘要流意外结束")
+    summary_text = strip_think(done_ev["text"])
+    conn = get_conn(db_path)
+    try:
+        updated = upsert_volume(
+            conn,
+            vol["book_id"],
+            {"id": volume_id, "summary": summary_text},
+            commit=False,
+        )
+        log_usage(
+            conn, vol["book_id"], None, "volume_summary", llm.model,
+            done_ev["usage"], done_ev["duration_ms"], metrics=done_ev.get("metrics"),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    yield {
+        "type": "done",
+        "result": {
+            "volume": updated,
+            "usage": done_ev["usage"],
+            "duration_ms": done_ev["duration_ms"],
+            "metrics": done_ev.get("metrics"),
+        },
+    }
+
+
+def summarize_volume(
+    db_path: str,
+    volume_id: str,
+    *,
+    client: LLMClient | None = None,
+) -> dict[str, Any]:
+    return _drain_stream_result(stream_summarize_volume(db_path, volume_id, client=client))
+
+
+def stream_bootstrap_book_memory(
+    db_path: str,
+    book_id: str,
+    *,
+    max_chapters: int = 6,
+    overwrite_book_meta: bool = False,
+    client: LLMClient | None = None,
+) -> Iterator[dict[str, Any]]:
+    """Reverse-engineer bible, characters, lore, threads, and chapter summaries from prose."""
+    limit_n = max(1, min(int(max_chapters or 6), 12))
+    conn = get_conn(db_path)
+    try:
+        book = get_book(conn, book_id)
+        chars = list_characters(conn, book_id)
+        lore = list_lore(conn, book_id)
+        threads = list_threads(conn, book_id)
+        rows = conn.execute(
+            """
+            SELECT id, chapter_no, title, content, summary, timeline_marker
+            FROM chapters
+            WHERE book_id = ? AND TRIM(COALESCE(content, '')) != ''
+            ORDER BY chapter_no ASC
+            LIMIT ?
+            """,
+            (book_id, limit_n),
+        ).fetchall()
+    finally:
+        conn.close()
+
+    if not rows:
+        raise ValueError("该书尚无正文内容，请先写入或导入章节后再执行逆向建档")
+
+    target_chs = [dict(r) for r in rows]
+    per_ch_budget = max(1500, 18000 // len(target_chs))
+    sections: list[str] = []
+    for ch in target_chs:
+        text = str(ch["content"] or "").strip()
+        if len(text) > per_ch_budget:
+            head_len = int(per_ch_budget * 0.6)
+            tail_len = per_ch_budget - head_len
+            excerpt = f"{text[:head_len]}\n……（中间略）……\n{text[-tail_len:]}"
+        else:
+            excerpt = text
+        sections.append(f"### 第{ch['chapter_no']}章《{ch['title'] or '未命名'}》\n{excerpt}")
+
+    existing_info = [
+        f"书名：《{book['title']}》",
+        f"当前题材：{book.get('genre') or '（空）'}",
+        f"已有角色：{'、'.join(c['name'] for c in chars) if chars else '无'}",
+        f"已有设定：{'、'.join(x['title'] for x in lore) if lore else '无'}",
+        f"已有伏笔：{'、'.join(t['title'] for t in threads) if threads else '无'}",
+    ]
+    user_prompt = (
+        "\n".join(existing_info)
+        + "\n\n【待分析正文】\n"
+        + "\n\n".join(sections)
+        + "\n\n请严格基于以上正文反推书本档案并输出 JSON。"
+    )
+
+    yield {
+        "type": "stage",
+        "stage": "bootstrapping",
+        "message": f"正在分析前 {len(target_chs)} 章正文，反推设定与人物档案…",
+    }
+    llm = client or get_client(db_path)
+    done_ev: dict[str, Any] | None = None
+    for ev in llm.stream_chat_json(
+        [
+            {"role": "system", "content": BOOTSTRAP_MEMORY_SYSTEM},
+            {"role": "user", "content": user_prompt},
+        ],
+        temperature=0.3,
+        max_tokens=max(llm.max_tokens, 16384),
+    ):
+        if ev["type"] == "done":
+            done_ev = ev
+        else:
+            yield ev
+    if done_ev is None:
+        raise RuntimeError("逆向建档流意外结束")
+
+    data = done_ev["data"]
+    last_ch_no = int(target_chs[-1]["chapter_no"])
+    by_ch_no = {int(c["chapter_no"]): c for c in target_chs}
+    applied = {
+        "book_fields_updated": 0,
+        "characters": 0,
+        "lore": 0,
+        "threads": 0,
+        "chapter_summaries": 0,
+    }
+
+    conn = get_conn(db_path)
+    try:
+        meta_patch: dict[str, Any] = {}
+        for field in ("genre", "premise", "writing_rules", "style_sample"):
+            val = str(data.get(field) or "").strip()
+            if val and (overwrite_book_meta or not str(book.get(field) or "").strip()):
+                meta_patch[field] = val
+        if meta_patch:
+            update_book(conn, book_id, meta_patch)
+            applied["book_fields_updated"] = len(meta_patch)
+
+        for item in data.get("characters") or []:
+            if not isinstance(item, dict) or not str(item.get("name") or "").strip():
+                continue
+            saved_char = upsert_character(conn, book_id, item, commit=False)
+            applied["characters"] += 1
+            cur_state = str(saved_char.get("current_state") or "").strip()
+            if cur_state:
+                upsert_character_state_snapshot(
+                    conn,
+                    book_id,
+                    saved_char["id"],
+                    last_ch_no,
+                    cur_state,
+                    reason="逆向建档",
+                )
+
+        for item in data.get("lore") or []:
+            if not isinstance(item, dict) or not str(item.get("title") or "").strip():
+                continue
+            upsert_lore(conn, book_id, item, commit=False)
+            applied["lore"] += 1
+
+        for item in data.get("threads") or []:
+            if not isinstance(item, dict) or not str(item.get("title") or "").strip():
+                continue
+            upsert_thread(conn, book_id, item, commit=False)
+            applied["threads"] += 1
+
+        for item in data.get("chapter_summaries") or []:
+            if not isinstance(item, dict):
+                continue
+            try:
+                cno = int(item.get("chapter_no") or 0)
+            except (TypeError, ValueError):
+                continue
+            target = by_ch_no.get(cno)
+            if not target:
+                continue
+            sm = str(item.get("summary") or "").strip()
+            tm = str(item.get("timeline_marker") or "").strip()
+            sets: list[str] = []
+            params: list[Any] = []
+            if sm and (overwrite_book_meta or not str(target.get("summary") or "").strip()):
+                sets.append("summary = ?")
+                params.append(sm)
+            if tm and (overwrite_book_meta or not str(target.get("timeline_marker") or "").strip()):
+                sets.append("timeline_marker = ?")
+                params.append(tm)
+            if sets:
+                params.append(target["id"])
+                conn.execute(f"UPDATE chapters SET {', '.join(sets)} WHERE id = ?", params)
+                applied["chapter_summaries"] += 1
+
+        log_usage(
+            conn,
+            book_id,
+            None,
+            "bootstrap_memory",
+            llm.model,
+            done_ev["usage"],
+            done_ev["duration_ms"],
+            metrics=done_ev.get("metrics"),
+        )
+        conn.commit()
+        overview = get_book_overview(conn, book_id)
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+    yield {
+        "type": "done",
+        "result": {
+            "book_id": book_id,
+            "scanned_chapters": [int(c["chapter_no"]) for c in target_chs],
+            "applied": applied,
+            "overview": overview,
+            "usage": done_ev["usage"],
+            "duration_ms": done_ev["duration_ms"],
+            "metrics": done_ev.get("metrics"),
+        },
+    }
+
+
+def bootstrap_book_memory(
+    db_path: str,
+    book_id: str,
+    *,
+    max_chapters: int = 6,
+    overwrite_book_meta: bool = False,
+    client: LLMClient | None = None,
+) -> dict[str, Any]:
+    return _drain_stream_result(
+        stream_bootstrap_book_memory(
+            db_path,
+            book_id,
+            max_chapters=max_chapters,
+            overwrite_book_meta=overwrite_book_meta,
+            client=client,
         )
     )

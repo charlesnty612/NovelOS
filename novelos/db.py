@@ -10,16 +10,77 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .config import DEFAULT_MINIMAX_MODELS, DEFAULT_MODEL_SETTINGS, DEFAULT_SEARCH_SETTINGS, resolve_api_key
+from .config import DEFAULT_MINIMAX_MODELS, DEFAULT_MODEL_SETTINGS, DEFAULT_SEARCH_SETTINGS
+from .db_settings import (
+    SEARCH_PROVIDERS,
+    activate_llm_profile,
+    create_llm_profile,
+    delete_llm_profile,
+    get_book_usage_summary,
+    get_global_usage_summary,
+    get_llm_profile,
+    get_llm_settings,
+    get_search_settings,
+    list_llm_profiles,
+    log_usage,
+    resolve_search_credentials,
+    update_llm_profile,
+    update_llm_settings,
+    update_search_settings,
+)
+from .db_trends import (
+    TREND_SOURCES,
+    _clamp_heat,
+    _infer_gf_and_genre,
+    _normalize_trend_source,
+    clear_trends,
+    delete_trend,
+    get_trend,
+    list_trends,
+    upsert_trend,
+)
 
 LORE_CATEGORIES = ("world_rule", "location", "faction", "item", "timeline")
 THREAD_KINDS = ("foreshadow", "main_plot", "subplot", "debt")
 THREAD_STATUSES = ("open", "escalated", "resolved", "dropped")
 CHAPTER_STATUSES = ("outline", "draft", "revised", "done")
-VERSION_SOURCES = ("manual", "ai_draft", "ai_rewrite", "agent_write", "agent_patch", "restore")
+VERSION_SOURCES = (
+    "manual", "ai_draft", "ai_revise", "ai_rewrite", "agent_write", "agent_patch", "batch_replace", "restore"
+)
 PROPOSAL_STATUSES = ("pending", "applied", "dismissed")
-TREND_SOURCES = ("curated", "live_rss", "agent", "user")
-SEARCH_PROVIDERS = ("minimax", "deepseek", "bocha", "tavily", "bing_rss")
+
+__all__ = [
+    "LORE_CATEGORIES",
+    "THREAD_KINDS",
+    "THREAD_STATUSES",
+    "CHAPTER_STATUSES",
+    "VERSION_SOURCES",
+    "PROPOSAL_STATUSES",
+    "TREND_SOURCES",
+    "SEARCH_PROVIDERS",
+    "get_llm_settings",
+    "update_llm_settings",
+    "list_llm_profiles",
+    "get_llm_profile",
+    "create_llm_profile",
+    "update_llm_profile",
+    "activate_llm_profile",
+    "delete_llm_profile",
+    "get_search_settings",
+    "update_search_settings",
+    "resolve_search_credentials",
+    "log_usage",
+    "get_book_usage_summary",
+    "get_global_usage_summary",
+    "list_trends",
+    "get_trend",
+    "upsert_trend",
+    "delete_trend",
+    "clear_trends",
+    "_clamp_heat",
+    "_infer_gf_and_genre",
+    "_normalize_trend_source",
+]
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS books (
@@ -31,9 +92,23 @@ CREATE TABLE IF NOT EXISTS books (
     style_sample TEXT NOT NULL DEFAULT '',
     pov TEXT NOT NULL DEFAULT '第三人称限知',
     target_chapter_words INTEGER NOT NULL DEFAULT 2800,
+    daily_word_goal INTEGER NOT NULL DEFAULT 3000,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS writing_logs (
+    id TEXT PRIMARY KEY,
+    book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+    log_date TEXT NOT NULL,
+    words_added INTEGER NOT NULL DEFAULT 0,
+    words_deleted INTEGER NOT NULL DEFAULT 0,
+    net_words INTEGER NOT NULL DEFAULT 0,
+    edits_count INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    UNIQUE(book_id, log_date)
+);
+CREATE INDEX IF NOT EXISTS idx_writing_logs_book_date ON writing_logs(book_id, log_date DESC);
 
 CREATE TABLE IF NOT EXISTS characters (
     id TEXT PRIMARY KEY,
@@ -78,9 +153,46 @@ CREATE TABLE IF NOT EXISTS plot_threads (
 );
 CREATE INDEX IF NOT EXISTS idx_threads_book ON plot_threads(book_id);
 
+CREATE TABLE IF NOT EXISTS volumes (
+    id TEXT PRIMARY KEY,
+    book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+    volume_no INTEGER NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    goal TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(book_id, volume_no)
+);
+CREATE INDEX IF NOT EXISTS idx_volumes_book_no ON volumes(book_id, volume_no);
+
+CREATE TABLE IF NOT EXISTS character_state_history (
+    id TEXT PRIMARY KEY,
+    book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+    character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+    chapter_no INTEGER NOT NULL,
+    state TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    UNIQUE(character_id, chapter_no)
+);
+CREATE INDEX IF NOT EXISTS idx_char_state_hist_char ON character_state_history(book_id, character_id, chapter_no);
+
+CREATE TABLE IF NOT EXISTS chapter_critiques (
+    id TEXT PRIMARY KEY,
+    book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+    chapter_id TEXT NOT NULL REFERENCES chapters(id) ON DELETE CASCADE,
+    focus TEXT NOT NULL DEFAULT '',
+    result_json TEXT NOT NULL,
+    model TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_critiques_chapter ON chapter_critiques(chapter_id, created_at DESC);
+
 CREATE TABLE IF NOT EXISTS chapters (
     id TEXT PRIMARY KEY,
     book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+    volume_id TEXT REFERENCES volumes(id) ON DELETE SET NULL,
     chapter_no INTEGER NOT NULL,
     title TEXT NOT NULL DEFAULT '',
     outline TEXT NOT NULL DEFAULT '',
@@ -238,6 +350,13 @@ def init_db(db_path: str) -> None:
     conn = get_conn(db_path)
     try:
         conn.executescript(SCHEMA_SQL)
+        bcols = {r["name"] for r in conn.execute("PRAGMA table_info(books)").fetchall()}
+        if "daily_word_goal" not in bcols:
+            conn.execute("ALTER TABLE books ADD COLUMN daily_word_goal INTEGER NOT NULL DEFAULT 3000")
+        ccols = {r["name"] for r in conn.execute("PRAGMA table_info(chapters)").fetchall()}
+        if "volume_id" not in ccols:
+            conn.execute("ALTER TABLE chapters ADD COLUMN volume_id TEXT REFERENCES volumes(id) ON DELETE SET NULL")
+
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(llm_settings)").fetchall()}
         if "reasoning_effort" not in cols:
             conn.execute("ALTER TABLE llm_settings ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT 'low'")
@@ -506,438 +625,6 @@ def _extract_snippet(text: str, terms: list[str], width: int = 220) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Settings & Usage Logs
-# ---------------------------------------------------------------------------
-
-
-def get_llm_settings(conn: sqlite3.Connection) -> dict[str, Any]:
-    row = conn.execute("SELECT * FROM llm_settings WHERE id = 'default'").fetchone()
-    if row is None:
-        raise LookupError("llm_settings default row missing; call init_db first")
-    return dict(row)
-
-
-def update_llm_settings(conn: sqlite3.Connection, patch: dict[str, Any]) -> dict[str, Any]:
-    current = get_llm_settings(conn)
-    provider = str(patch.get("provider") or current["provider"]).strip() or "openai_compatible"
-    base_url = str(patch.get("base_url") or current["base_url"]).strip().rstrip("/")
-    model = str(patch.get("model") or current["model"]).strip()
-    if "api_key" in patch and patch["api_key"] is not None:
-        raw_key = str(patch["api_key"]).strip()
-        api_key = current["api_key"] if raw_key == "***" else raw_key
-    else:
-        api_key = current["api_key"]
-    temperature = float(patch["temperature"]) if patch.get("temperature") is not None else current["temperature"]
-    max_tokens = int(patch["max_tokens"]) if patch.get("max_tokens") is not None else current["max_tokens"]
-    timeout_s = int(patch["timeout_s"]) if patch.get("timeout_s") is not None else current["timeout_s"]
-    if "reasoning_effort" in patch and patch["reasoning_effort"] is not None:
-        raw_effort = str(patch["reasoning_effort"]).strip().lower()
-        if raw_effort not in ("", "low", "medium", "high"):
-            raise ValueError("reasoning_effort must be '', 'low', 'medium', or 'high'")
-        reasoning_effort = raw_effort
-    else:
-        reasoning_effort = str(current.get("reasoning_effort") or "low")
-    ts = now_iso()
-    conn.execute(
-        """
-        UPDATE llm_settings
-        SET provider = ?, base_url = ?, model = ?, api_key = ?,
-            temperature = ?, max_tokens = ?, timeout_s = ?, reasoning_effort = ?, updated_at = ?
-        WHERE id = 'default'
-        """,
-        (provider, base_url, model, api_key, temperature, max_tokens, timeout_s, reasoning_effort, ts),
-    )
-    active_prof = conn.execute("SELECT id, models_json FROM llm_profiles WHERE is_active = 1 LIMIT 1").fetchone()
-    if active_prof is not None:
-        try:
-            models = json.loads(active_prof["models_json"] or "[]")
-            if not isinstance(models, list):
-                models = []
-        except (TypeError, ValueError):
-            models = []
-        if model and model not in models:
-            models.insert(0, model)
-        conn.execute(
-            """
-            UPDATE llm_profiles
-            SET provider = ?, base_url = ?, api_key = ?, model = ?, models_json = ?,
-                temperature = ?, max_tokens = ?, timeout_s = ?, reasoning_effort = ?, updated_at = ?
-            WHERE id = ?
-            """,
-            (
-                provider,
-                base_url,
-                api_key,
-                model,
-                json.dumps(models, ensure_ascii=False),
-                temperature,
-                max_tokens,
-                timeout_s,
-                reasoning_effort,
-                ts,
-                active_prof["id"],
-            ),
-        )
-    conn.commit()
-    return get_llm_settings(conn)
-
-
-# ---------------------------------------------------------------------------
-# Multi-Provider LLM Profiles & Web Search Settings
-# ---------------------------------------------------------------------------
-
-
-def _normalize_models_list(raw: Any, fallback_model: str = "") -> list[str]:
-    items: list[str] = []
-    if isinstance(raw, list):
-        items = [str(x).strip() for x in raw if str(x).strip()]
-    elif isinstance(raw, str):
-        stripped = raw.strip()
-        if stripped.startswith("["):
-            try:
-                parsed = json.loads(stripped)
-                if isinstance(parsed, list):
-                    items = [str(x).strip() for x in parsed if str(x).strip()]
-            except (TypeError, ValueError):
-                items = []
-        else:
-            items = [x.strip() for x in stripped.replace("，", ",").replace("\n", ",").split(",") if x.strip()]
-    seen: set[str] = set()
-    out: list[str] = []
-    for m in ([fallback_model] if fallback_model else []) + items:
-        if m and m not in seen:
-            seen.add(m)
-            out.append(m)
-    return out
-
-
-def _sync_llm_settings_from_profile(conn: sqlite3.Connection, prof: dict[str, Any]) -> None:
-    conn.execute(
-        """
-        UPDATE llm_settings
-        SET provider = ?, base_url = ?, model = ?, api_key = ?,
-            temperature = ?, max_tokens = ?, timeout_s = ?, reasoning_effort = ?, updated_at = ?
-        WHERE id = 'default'
-        """,
-        (
-            prof["provider"],
-            prof["base_url"],
-            prof["model"],
-            prof["api_key"],
-            prof["temperature"],
-            prof["max_tokens"],
-            prof["timeout_s"],
-            prof["reasoning_effort"],
-            now_iso(),
-        ),
-    )
-
-
-def _deserialize_profile(row: sqlite3.Row) -> dict[str, Any]:
-    d = dict(row)
-    d["models"] = _normalize_models_list(d.get("models_json"), str(d.get("model") or ""))
-    return d
-
-
-def list_llm_profiles(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    rows = conn.execute(
-        "SELECT * FROM llm_profiles ORDER BY is_active DESC, created_at ASC"
-    ).fetchall()
-    return [_deserialize_profile(r) for r in rows]
-
-
-def get_llm_profile(conn: sqlite3.Connection, profile_id: str) -> dict[str, Any]:
-    row = conn.execute("SELECT * FROM llm_profiles WHERE id = ?", (profile_id,)).fetchone()
-    if row is None:
-        raise KeyError(f"LLM profile not found: {profile_id}")
-    return _deserialize_profile(row)
-
-
-def create_llm_profile(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any]:
-    name = str(data.get("name") or "").strip()
-    base_url = str(data.get("base_url") or "").strip().rstrip("/")
-    model = str(data.get("model") or "").strip()
-    if not name:
-        raise ValueError("厂商名称不能为空")
-    if not base_url:
-        raise ValueError("API Base URL 不能为空")
-    if not model:
-        raise ValueError("默认模型不能为空")
-    provider = str(data.get("provider") or "openai_compatible").strip() or "openai_compatible"
-    raw_key = str(data.get("api_key") or "").strip()
-    api_key = "" if raw_key == "***" else raw_key
-    models = _normalize_models_list(data.get("models"), model)
-    temperature = float(data["temperature"]) if data.get("temperature") is not None else 0.85
-    max_tokens = int(data["max_tokens"]) if data.get("max_tokens") is not None else 16384
-    timeout_s = int(data["timeout_s"]) if data.get("timeout_s") is not None else 300
-    effort = str(data.get("reasoning_effort") if data.get("reasoning_effort") is not None else "low").strip().lower()
-    if effort not in ("", "low", "medium", "high"):
-        raise ValueError("reasoning_effort must be '', 'low', 'medium', or 'high'")
-    is_active = 1 if data.get("is_active") else 0
-    pid = str(data.get("id") or "").strip() or new_id("prof")
-    ts = now_iso()
-    if is_active:
-        conn.execute("UPDATE llm_profiles SET is_active = 0")
-    conn.execute(
-        """
-        INSERT INTO llm_profiles
-            (id, name, provider, base_url, api_key, model, models_json,
-             temperature, max_tokens, timeout_s, reasoning_effort, is_active, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            pid, name, provider, base_url, api_key, model,
-            json.dumps(models, ensure_ascii=False),
-            temperature, max_tokens, timeout_s, effort, is_active, ts, ts,
-        ),
-    )
-    prof = get_llm_profile(conn, pid)
-    if is_active:
-        _sync_llm_settings_from_profile(conn, prof)
-    conn.commit()
-    return prof
-
-
-def update_llm_profile(conn: sqlite3.Connection, profile_id: str, patch: dict[str, Any]) -> dict[str, Any]:
-    cur = get_llm_profile(conn, profile_id)
-    name = str(patch["name"]).strip() if patch.get("name") is not None else cur["name"]
-    if not name:
-        raise ValueError("厂商名称不能为空")
-    provider = str(patch["provider"]).strip() if patch.get("provider") is not None else cur["provider"]
-    base_url = str(patch["base_url"]).strip().rstrip("/") if patch.get("base_url") is not None else cur["base_url"]
-    model = str(patch["model"]).strip() if patch.get("model") is not None else cur["model"]
-    if "api_key" in patch and patch["api_key"] is not None:
-        raw_key = str(patch["api_key"]).strip()
-        api_key = cur["api_key"] if raw_key == "***" else raw_key
-    else:
-        api_key = cur["api_key"]
-    raw_models = patch.get("models") if "models" in patch and patch["models"] is not None else cur["models"]
-    models = _normalize_models_list(raw_models, model)
-    temperature = float(patch["temperature"]) if patch.get("temperature") is not None else cur["temperature"]
-    max_tokens = int(patch["max_tokens"]) if patch.get("max_tokens") is not None else cur["max_tokens"]
-    timeout_s = int(patch["timeout_s"]) if patch.get("timeout_s") is not None else cur["timeout_s"]
-    if "reasoning_effort" in patch and patch["reasoning_effort"] is not None:
-        effort = str(patch["reasoning_effort"]).strip().lower()
-        if effort not in ("", "low", "medium", "high"):
-            raise ValueError("reasoning_effort must be '', 'low', 'medium', or 'high'")
-    else:
-        effort = str(cur.get("reasoning_effort") or "low")
-    conn.execute(
-        """
-        UPDATE llm_profiles
-        SET name = ?, provider = ?, base_url = ?, api_key = ?, model = ?, models_json = ?,
-            temperature = ?, max_tokens = ?, timeout_s = ?, reasoning_effort = ?, updated_at = ?
-        WHERE id = ?
-        """,
-        (
-            name, provider, base_url, api_key, model,
-            json.dumps(models, ensure_ascii=False),
-            temperature, max_tokens, timeout_s, effort, now_iso(), profile_id,
-        ),
-    )
-    updated = get_llm_profile(conn, profile_id)
-    if updated["is_active"]:
-        _sync_llm_settings_from_profile(conn, updated)
-    conn.commit()
-    return updated
-
-
-def activate_llm_profile(
-    conn: sqlite3.Connection,
-    profile_id: str,
-    *,
-    model: str | None = None,
-    reasoning_effort: str | None = None,
-) -> dict[str, Any]:
-    prof = get_llm_profile(conn, profile_id)
-    new_model = (model or "").strip() or prof["model"]
-    models = _normalize_models_list(prof["models"], new_model)
-    if reasoning_effort is not None:
-        new_effort = str(reasoning_effort).strip().lower()
-        if new_effort not in ("", "low", "medium", "high"):
-            raise ValueError("reasoning_effort must be '', 'low', 'medium', or 'high'")
-    else:
-        new_effort = str(prof.get("reasoning_effort") or "low")
-    conn.execute("UPDATE llm_profiles SET is_active = 0")
-    conn.execute(
-        """
-        UPDATE llm_profiles
-        SET is_active = 1, model = ?, models_json = ?, reasoning_effort = ?, updated_at = ?
-        WHERE id = ?
-        """,
-        (new_model, json.dumps(models, ensure_ascii=False), new_effort, now_iso(), profile_id),
-    )
-    updated = get_llm_profile(conn, profile_id)
-    _sync_llm_settings_from_profile(conn, updated)
-    conn.commit()
-    return updated
-
-
-def delete_llm_profile(conn: sqlite3.Connection, profile_id: str) -> None:
-    prof = get_llm_profile(conn, profile_id)
-    total = int(conn.execute("SELECT COUNT(*) FROM llm_profiles").fetchone()[0])
-    if total <= 1:
-        raise ValueError("至少保留一个模型厂商配置")
-    conn.execute("DELETE FROM llm_profiles WHERE id = ?", (profile_id,))
-    if prof["is_active"]:
-        fallback = conn.execute("SELECT id FROM llm_profiles ORDER BY created_at ASC LIMIT 1").fetchone()
-        if fallback is not None:
-            conn.execute("UPDATE llm_profiles SET is_active = 1 WHERE id = ?", (fallback["id"],))
-            _sync_llm_settings_from_profile(conn, get_llm_profile(conn, fallback["id"]))
-    conn.commit()
-
-
-def get_search_settings(conn: sqlite3.Connection) -> dict[str, Any]:
-    row = conn.execute("SELECT * FROM search_settings WHERE id = 'default'").fetchone()
-    if row is None:
-        raise LookupError("search_settings default row missing; call init_db first")
-    d = dict(row)
-    d["enabled"] = bool(d.get("enabled"))
-    return d
-
-
-def update_search_settings(conn: sqlite3.Connection, patch: dict[str, Any]) -> dict[str, Any]:
-    cur = get_search_settings(conn)
-    provider = str(patch.get("provider") or cur["provider"]).strip().lower()
-    if provider not in SEARCH_PROVIDERS:
-        raise ValueError(f"provider must be one of {SEARCH_PROVIDERS}")
-    enabled = 1 if (patch["enabled"] if "enabled" in patch and patch["enabled"] is not None else cur["enabled"]) else 0
-    base_url = str(patch.get("base_url") if patch.get("base_url") is not None else cur["base_url"]).strip().rstrip("/")
-    if "api_key" in patch and patch["api_key"] is not None:
-        raw_key = str(patch["api_key"]).strip()
-        api_key = cur["api_key"] if raw_key == "***" else raw_key
-    else:
-        api_key = cur["api_key"]
-    max_results = max(1, min(12, int(patch.get("max_results") or cur["max_results"])))
-    timeout_s = max(3, min(60, int(patch.get("timeout_s") or cur["timeout_s"])))
-    conn.execute(
-        """
-        UPDATE search_settings
-        SET enabled = ?, provider = ?, base_url = ?, api_key = ?, max_results = ?, timeout_s = ?, updated_at = ?
-        WHERE id = 'default'
-        """,
-        (enabled, provider, base_url, api_key, max_results, timeout_s, now_iso()),
-    )
-    conn.commit()
-    return get_search_settings(conn)
-
-
-def resolve_search_credentials(conn: sqlite3.Connection) -> tuple[dict[str, Any], str, str]:
-    """Return (search_settings, resolved_api_key, key_source: 'own'|'inherited'|'none')."""
-    s = get_search_settings(conn)
-    provider = str(s["provider"]).lower()
-    if provider == "bing_rss":
-        return s, "", "none"
-
-    own = str(s.get("api_key") or "").strip()
-    if own and own != "***":
-        return s, own, "own"
-
-    # Try inheriting key from a matching llm_profile for MiniMax / DeepSeek.
-    if provider in ("minimax", "deepseek"):
-        for prof in list_llm_profiles(conn):
-            blob = f"{prof['name']} {prof['base_url']} {prof['provider']}".lower()
-            if provider in blob:
-                key = resolve_api_key(prof.get("api_key"), prof["provider"], vendor_hint=blob)
-                if key:
-                    return s, key, "inherited"
-
-    env_key = resolve_api_key("", provider, vendor_hint=provider)
-    if env_key:
-        return s, env_key, "inherited"
-    return s, "", "none"
-
-
-def log_usage(
-    conn: sqlite3.Connection,
-    book_id: str | None,
-    chapter_id: str | None,
-    task: str,
-    model: str,
-    usage: dict[str, Any] | None,
-    duration_ms: int,
-    metrics: dict[str, Any] | None = None,
-) -> None:
-    u = usage or {}
-    m = metrics or {}
-    prompt_tok = int(u.get("prompt") or m.get("prompt_tokens") or 0)
-    comp_tok = int(u.get("completion") or m.get("completion_tokens") or 0)
-    reas_tok = int(u.get("reasoning") or m.get("reasoning_tokens") or 0)
-    dur = int(duration_ms or m.get("duration_ms") or 0)
-    ttft = int(m.get("ttft_ms") or 0)
-    tps = float(m.get("tokens_per_sec") or (round(comp_tok / max(dur / 1000.0, 0.05), 1) if comp_tok else 0.0))
-    conn.execute(
-        """
-        INSERT INTO usage_logs
-            (id, book_id, chapter_id, task, model, prompt_tokens, completion_tokens,
-             reasoning_tokens, duration_ms, ttft_ms, tokens_per_sec, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (new_id("use"), book_id, chapter_id, task, model, prompt_tok, comp_tok, reas_tok, dur, ttft, tps, now_iso()),
-    )
-
-
-def get_book_usage_summary(conn: sqlite3.Connection, book_id: str) -> dict[str, Any]:
-    row = conn.execute(
-        """
-        SELECT COUNT(*) AS calls,
-               COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
-               COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
-               COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
-               COALESCE(SUM(duration_ms), 0) AS total_duration_ms
-        FROM usage_logs WHERE book_id = ?
-        """,
-        (book_id,),
-    ).fetchone()
-    base = dict(row) if row else {
-        "calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "reasoning_tokens": 0, "total_duration_ms": 0
-    }
-    total_tokens = int(base["prompt_tokens"]) + int(base["completion_tokens"])
-    avg_tps = (
-        round(int(base["completion_tokens"]) / max(int(base["total_duration_ms"]) / 1000.0, 0.05), 1)
-        if int(base["completion_tokens"]) > 0
-        else 0.0
-    )
-    recent = [
-        dict(r)
-        for r in conn.execute(
-            "SELECT * FROM usage_logs WHERE book_id = ? ORDER BY created_at DESC LIMIT 20",
-            (book_id,),
-        ).fetchall()
-    ]
-    return {**base, "total_tokens": total_tokens, "avg_tokens_per_sec": avg_tps, "recent": recent}
-
-
-def get_global_usage_summary(conn: sqlite3.Connection) -> dict[str, Any]:
-    row = conn.execute(
-        """
-        SELECT COUNT(*) AS calls,
-               COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
-               COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
-               COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
-               COALESCE(SUM(duration_ms), 0) AS total_duration_ms
-        FROM usage_logs
-        """
-    ).fetchone()
-    base = dict(row) if row else {
-        "calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "reasoning_tokens": 0, "total_duration_ms": 0
-    }
-    total_tokens = int(base["prompt_tokens"]) + int(base["completion_tokens"])
-    avg_tps = (
-        round(int(base["completion_tokens"]) / max(int(base["total_duration_ms"]) / 1000.0, 0.05), 1)
-        if int(base["completion_tokens"]) > 0
-        else 0.0
-    )
-    recent = [
-        dict(r)
-        for r in conn.execute(
-            "SELECT * FROM usage_logs ORDER BY created_at DESC LIMIT 25"
-        ).fetchall()
-    ]
-    return {**base, "total_tokens": total_tokens, "avg_tokens_per_sec": avg_tps, "recent": recent}
-
-
-# ---------------------------------------------------------------------------
 # Books
 # ---------------------------------------------------------------------------
 
@@ -979,11 +666,15 @@ def create_book(conn: sqlite3.Connection, data: dict[str, Any], *, commit: bool 
     target = int(data.get("target_chapter_words") or 2800)
     if target < 200:
         raise ValueError("target_chapter_words must be >= 200")
+    daily_goal = int(data.get("daily_word_goal") or 3000)
+    if daily_goal < 100 or daily_goal > 100000:
+        raise ValueError("daily_word_goal must be between 100 and 100000")
     conn.execute(
         """
         INSERT INTO books
-            (id, title, genre, premise, writing_rules, style_sample, pov, target_chapter_words, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (id, title, genre, premise, writing_rules, style_sample, pov, target_chapter_words,
+             daily_word_goal, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             book_id,
@@ -994,6 +685,7 @@ def create_book(conn: sqlite3.Connection, data: dict[str, Any], *, commit: bool 
             str(data.get("style_sample") or "").strip(),
             str(data.get("pov") or "第三人称限知").strip() or "第三人称限知",
             target,
+            daily_goal,
             ts,
             ts,
         ),
@@ -1005,7 +697,10 @@ def create_book(conn: sqlite3.Connection, data: dict[str, Any], *, commit: bool 
 
 def update_book(conn: sqlite3.Connection, book_id: str, patch: dict[str, Any]) -> dict[str, Any]:
     get_book(conn, book_id)
-    allowed = ("title", "genre", "premise", "writing_rules", "style_sample", "pov", "target_chapter_words")
+    allowed = (
+        "title", "genre", "premise", "writing_rules", "style_sample",
+        "pov", "target_chapter_words", "daily_word_goal",
+    )
     sets: list[str] = []
     params: list[Any] = []
     for k in allowed:
@@ -1019,6 +714,11 @@ def update_book(conn: sqlite3.Connection, book_id: str, patch: dict[str, Any]) -
                 val = int(patch[k])
                 if val < 200:
                     raise ValueError("target_chapter_words must be >= 200")
+                params.append(val)
+            elif k == "daily_word_goal":
+                val = int(patch[k])
+                if val < 100 or val > 100000:
+                    raise ValueError("daily_word_goal must be between 100 and 100000")
                 params.append(val)
             else:
                 params.append(str(patch[k]))
@@ -1083,9 +783,12 @@ def init_book_bundle(conn: sqlite3.Connection, spec: dict[str, Any]) -> dict[str
 
 
 def get_book_overview(conn: sqlite3.Connection, book_id: str) -> dict[str, Any]:
+    from .longform import list_volumes
+
     book = get_book(conn, book_id)
     return {
         "book": book,
+        "volumes": list_volumes(conn, book_id),
         "characters": list_characters(conn, book_id),
         "lore": list_lore(conn, book_id),
         "threads": list_threads(conn, book_id),
@@ -1441,6 +1144,21 @@ def delete_thread(conn: sqlite3.Connection, thread_id: str) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _validate_volume_id(conn: sqlite3.Connection, book_id: str, volume_id: Any) -> str | None:
+    if volume_id is None:
+        return None
+    cleaned = str(volume_id).strip()
+    if not cleaned:
+        return None
+    row = conn.execute(
+        "SELECT id FROM volumes WHERE id = ? AND book_id = ?",
+        (cleaned, book_id),
+    ).fetchone()
+    if row is None:
+        raise ValueError(f"Volume not found in book {book_id}: {cleaned}")
+    return str(row["id"])
+
+
 def list_chapters(
     conn: sqlite3.Connection,
     book_id: str,
@@ -1450,7 +1168,7 @@ def list_chapters(
     cols = (
         "*"
         if include_content
-        else "id, book_id, chapter_no, title, outline, summary, timeline_marker, "
+        else "id, book_id, volume_id, chapter_no, title, outline, summary, timeline_marker, "
         "word_count, status, created_at, updated_at"
     )
     rows = conn.execute(
@@ -1506,6 +1224,7 @@ def create_chapter(
     content = str(d.get("content") or "")
     summary = str(d.get("summary") or "")
     timeline_marker = str(d.get("timeline_marker") or "")
+    volume_id = _validate_volume_id(conn, book_id, d.get("volume_id")) if "volume_id" in d else None
     wc = count_words(content)
     status = str(d.get("status") or ("draft" if content.strip() else "outline")).strip()
     if status not in CHAPTER_STATUSES:
@@ -1516,11 +1235,14 @@ def create_chapter(
         conn.execute(
             """
             INSERT INTO chapters
-                (id, book_id, chapter_no, title, outline, content, summary, timeline_marker,
+                (id, book_id, volume_id, chapter_no, title, outline, content, summary, timeline_marker,
                  word_count, status, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (ch_id, book_id, chapter_no, title, outline, content, summary, timeline_marker, wc, status, ts, ts),
+            (
+                ch_id, book_id, volume_id, chapter_no, title, outline, content,
+                summary, timeline_marker, wc, status, ts, ts,
+            ),
         )
     except sqlite3.IntegrityError as exc:
         raise ValueError(f"Chapter {chapter_no} already exists in book {book_id}") from exc
@@ -1544,6 +1266,29 @@ def _snapshot_version(conn: sqlite3.Connection, chapter_id: str, content: str, s
     )
 
 
+def _record_writing_activity(conn: sqlite3.Connection, book_id: str, old_wc: int, new_wc: int) -> None:
+    delta = int(new_wc) - int(old_wc)
+    if delta == 0:
+        return
+    log_date = datetime.now().strftime("%Y-%m-%d")
+    added = max(delta, 0)
+    deleted = max(-delta, 0)
+    ts = now_iso()
+    conn.execute(
+        """
+        INSERT INTO writing_logs (id, book_id, log_date, words_added, words_deleted, net_words, edits_count, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+        ON CONFLICT(book_id, log_date) DO UPDATE SET
+            words_added = words_added + excluded.words_added,
+            words_deleted = words_deleted + excluded.words_deleted,
+            net_words = net_words + excluded.net_words,
+            edits_count = edits_count + 1,
+            updated_at = excluded.updated_at
+        """,
+        (new_id("wlog"), book_id, log_date, added, deleted, delta, ts),
+    )
+
+
 def save_chapter_content(
     conn: sqlite3.Connection,
     chapter_id: str,
@@ -1554,6 +1299,7 @@ def save_chapter_content(
     timeline_marker: str | None = None,
     summary: str | None = None,
     status: str | None = None,
+    volume_id: Any = ...,
     source: str = "manual",
     note: str = "",
     snapshot_previous: bool = True,
@@ -1566,6 +1312,11 @@ def save_chapter_content(
     new_outline = outline if outline is not None else ch["outline"]
     new_timeline = timeline_marker if timeline_marker is not None else ch["timeline_marker"]
     new_summary = summary if summary is not None else ch["summary"]
+    new_volume_id = (
+        ch.get("volume_id")
+        if volume_id is ...
+        else _validate_volume_id(conn, ch["book_id"], volume_id)
+    )
     new_status = status if (status in CHAPTER_STATUSES) else (
         "draft" if ch["status"] == "outline" and content.strip() else ch["status"]
     )
@@ -1574,11 +1325,16 @@ def save_chapter_content(
         """
         UPDATE chapters
         SET title = ?, outline = ?, content = ?, summary = ?, timeline_marker = ?,
-            word_count = ?, status = ?, updated_at = ?
+            volume_id = ?, word_count = ?, status = ?, updated_at = ?
         WHERE id = ?
         """,
-        (new_title, new_outline, content, new_summary, new_timeline, wc, new_status, now_iso(), chapter_id),
+        (
+            new_title, new_outline, content, new_summary, new_timeline,
+            new_volume_id, wc, new_status, now_iso(), chapter_id,
+        ),
     )
+    if source != "import":
+        _record_writing_activity(conn, ch["book_id"], int(ch["word_count"] or 0), wc)
     sync_chapter_fts(conn, chapter_id, ch["book_id"], new_title, content)
     _touch_book(conn, ch["book_id"])
     if commit:
@@ -1598,6 +1354,7 @@ def update_chapter(conn: sqlite3.Connection, chapter_id: str, patch: dict[str, A
             timeline_marker=str(patch["timeline_marker"]) if patch.get("timeline_marker") is not None else None,
             summary=str(patch["summary"]) if patch.get("summary") is not None else None,
             status=str(patch["status"]) if patch.get("status") is not None else None,
+            volume_id=patch["volume_id"] if "volume_id" in patch else ...,
             source=str(patch.get("source") or "manual"),
             note=str(patch.get("note") or ""),
             snapshot_previous=bool(patch.get("snapshot_previous", False)),
@@ -1611,6 +1368,9 @@ def update_chapter(conn: sqlite3.Connection, chapter_id: str, patch: dict[str, A
                 raise ValueError(f"invalid status: {val}")
             sets.append(f"{f} = ?")
             params.append(val)
+    if "volume_id" in patch:
+        sets.append("volume_id = ?")
+        params.append(_validate_volume_id(conn, ch["book_id"], patch["volume_id"]))
     if sets:
         sets.append("updated_at = ?")
         params.extend([now_iso(), chapter_id])
@@ -1742,6 +1502,8 @@ def _apply_memory_payload(
             [*ch_patch.values(), now_iso(), chapter["id"]],
         )
 
+    from .longform import upsert_character_state_snapshot
+
     char_updates = _pick_indices(list(payload.get("character_updates") or []), sel.get("character_updates"))
     for upd in char_updates:
         if not isinstance(upd, dict):
@@ -1755,25 +1517,60 @@ def _apply_memory_payload(
             (book_id, name),
         ).fetchone()
         if existing is not None:
-            conn.execute(
-                "UPDATE characters SET current_state = ?, updated_at = ? WHERE id = ?",
-                (new_state, now_iso(), existing["id"]),
+            is_latest = upsert_character_state_snapshot(
+                conn,
+                book_id,
+                str(existing["id"]),
+                int(chapter_no),
+                new_state,
+                str(upd.get("reason") or ""),
             )
+            if is_latest:
+                conn.execute(
+                    "UPDATE characters SET current_state = ?, updated_at = ? WHERE id = ?",
+                    (new_state, now_iso(), existing["id"]),
+                )
             applied["characters_updated"] += 1
 
     new_chars = _pick_indices(list(payload.get("new_characters") or []), sel.get("new_characters"))
     for nc in new_chars:
         if not isinstance(nc, dict) or not str(nc.get("name") or "").strip():
             continue
+        nc_name = str(nc["name"]).strip()
         existed = conn.execute(
             "SELECT id FROM characters WHERE book_id = ? AND name = ?",
-            (book_id, str(nc["name"]).strip()),
+            (book_id, nc_name),
         ).fetchone()
-        upsert_character(conn, book_id, nc, commit=False)
-        if existed is None:
-            applied["characters_created"] += 1
-        else:
+        nc_data = dict(nc)
+        nc_state = str(nc_data.get("current_state") or "").strip()
+        if existed is not None and nc_state:
+            is_latest = upsert_character_state_snapshot(
+                conn,
+                book_id,
+                str(existed["id"]),
+                int(chapter_no),
+                nc_state,
+                str(nc_data.get("reason") or ""),
+            )
+            if not is_latest:
+                nc_data.pop("current_state", None)
+            saved_char = upsert_character(conn, book_id, nc_data, commit=False)
             applied["characters_updated"] += 1
+        else:
+            saved_char = upsert_character(conn, book_id, nc_data, commit=False)
+            if nc_state:
+                upsert_character_state_snapshot(
+                    conn,
+                    book_id,
+                    str(saved_char["id"]),
+                    int(chapter_no),
+                    nc_state,
+                    str(nc_data.get("reason") or "首次出场"),
+                )
+            if existed is None:
+                applied["characters_created"] += 1
+            else:
+                applied["characters_updated"] += 1
 
     action_to_status = {
         "new": "open",
@@ -1945,183 +1742,3 @@ def search_book(conn: sqlite3.Connection, book_id: str, query: str, *, limit: in
         ).fetchall()
     ]
     return {"chapters": ch_hits, "characters": char_hits, "lore": lore_hits, "threads": thread_hits}
-
-
-# ---------------------------------------------------------------------------
-# Trend Topics (Topic & Trend Studio)
-# ---------------------------------------------------------------------------
-
-
-def _infer_gf_and_genre(title: str, category: str = "") -> tuple[str, str]:
-    raw = str(title or "").strip()
-    parts = re.split(r"\s*[+＋]\s*", raw, maxsplit=1)
-    if len(parts) == 2 and parts[0].strip() and parts[1].strip():
-        return parts[0].strip(), parts[1].strip()
-    return "", str(category or "").strip()
-
-
-def _normalize_trend_source(value: Any) -> str:
-    src = str(value or "user").strip()
-    return src if src in TREND_SOURCES else "user"
-
-
-def _clamp_heat(value: Any) -> int:
-    try:
-        score = int(value)
-    except (TypeError, ValueError):
-        score = 80
-    return max(1, min(100, score))
-
-
-def list_trends(
-    conn: sqlite3.Connection,
-    *,
-    platform: str = "",
-    source: str = "",
-    search: str = "",
-) -> list[dict[str, Any]]:
-    clauses: list[str] = []
-    params: list[Any] = []
-    plat = (platform or "").strip()
-    src = (source or "").strip()
-    q = (search or "").strip()
-    if plat and plat != "全部":
-        clauses.append("platform = ?")
-        params.append(plat)
-    if src and src != "all":
-        clauses.append("source = ?")
-        params.append(src)
-    if q:
-        like = f"%{q}%"
-        clauses.append(
-            "(title LIKE ? OR golden_finger LIKE ? OR genre LIKE ? OR category LIKE ? "
-            "OR tags LIKE ? OR hook_formula LIKE ? OR sample_idea LIKE ?)"
-        )
-        params.extend([like] * 7)
-    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-    rows = conn.execute(
-        f"SELECT * FROM trend_topics {where} "
-        "ORDER BY pinned DESC, CASE WHEN source = 'curated' THEN 1 ELSE 0 END ASC, updated_at DESC, heat_score DESC",
-        params,
-    ).fetchall()
-    return [dict(r) for r in rows]
-
-
-def get_trend(conn: sqlite3.Connection, trend_id: str) -> dict[str, Any]:
-    row = conn.execute("SELECT * FROM trend_topics WHERE id = ?", (trend_id,)).fetchone()
-    if row is None:
-        raise KeyError(f"Trend topic not found: {trend_id}")
-    return dict(row)
-
-
-def upsert_trend(conn: sqlite3.Connection, data: dict[str, Any], *, commit: bool = True) -> dict[str, Any]:
-    trend_id = str(data.get("id") or "").strip() or None
-    platform = str(data.get("platform") or "番茄男频").strip() or "番茄男频"
-    gf_in = str(data.get("golden_finger") or "").strip()
-    genre_in = str(data.get("genre") or "").strip()
-    title = str(data.get("title") or "").strip()
-    if not title and gf_in and genre_in:
-        title = f"{gf_in} + {genre_in}"
-    elif not title and (gf_in or genre_in):
-        title = gf_in or genre_in
-
-    existing = None
-    if trend_id:
-        existing = conn.execute("SELECT * FROM trend_topics WHERE id = ?", (trend_id,)).fetchone()
-    if existing is None and title:
-        existing = conn.execute(
-            "SELECT * FROM trend_topics WHERE platform = ? AND title = ?",
-            (platform, title),
-        ).fetchone()
-
-    ts = now_iso()
-    if existing is not None:
-        target_id = existing["id"]
-        sets: list[str] = []
-        params: list[Any] = []
-        text_fields = (
-            "platform", "category", "title", "golden_finger", "genre", "tags", "hook_formula",
-            "pitfalls", "sample_idea", "source_url", "published_at",
-        )
-        strip_fields = ("platform", "title", "golden_finger", "genre", "category", "source_url", "published_at")
-        for f in text_fields:
-            if f in data and data[f] is not None:
-                val = str(data[f]).strip() if f in strip_fields else str(data[f])
-                if f == "title" and not val:
-                    raise ValueError("trend title cannot be empty")
-                sets.append(f"{f} = ?")
-                params.append(val)
-        if "heat_score" in data and data["heat_score"] is not None:
-            sets.append("heat_score = ?")
-            params.append(_clamp_heat(data["heat_score"]))
-        if "source" in data and data["source"] is not None:
-            sets.append("source = ?")
-            params.append(_normalize_trend_source(data["source"]))
-        if "pinned" in data and data["pinned"] is not None:
-            sets.append("pinned = ?")
-            params.append(1 if data["pinned"] else 0)
-        if sets:
-            sets.append("updated_at = ?")
-            params.extend([ts, target_id])
-            conn.execute(f"UPDATE trend_topics SET {', '.join(sets)} WHERE id = ?", params)
-            if commit:
-                conn.commit()
-        return get_trend(conn, target_id)
-
-    if not title:
-        raise ValueError("trend title is required")
-    inferred_gf, inferred_genre = _infer_gf_and_genre(title, str(data.get("category") or ""))
-    final_gf = gf_in or inferred_gf
-    final_genre = genre_in or inferred_genre
-    target_id = trend_id or new_id("trd")
-    tags_val = data.get("tags") or ""
-    if isinstance(tags_val, list):
-        tags_val = ",".join(str(x).strip() for x in tags_val if str(x).strip())
-    conn.execute(
-        """
-        INSERT INTO trend_topics
-            (id, platform, category, title, golden_finger, genre, tags, heat_score, hook_formula, pitfalls,
-             sample_idea, source, source_url, published_at, pinned, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            target_id,
-            platform,
-            str(data.get("category") or "").strip(),
-            title,
-            final_gf,
-            final_genre,
-            str(tags_val).strip(),
-            _clamp_heat(data.get("heat_score", 80)),
-            str(data.get("hook_formula") or "").strip(),
-            str(data.get("pitfalls") or "").strip(),
-            str(data.get("sample_idea") or "").strip(),
-            _normalize_trend_source(data.get("source")),
-            str(data.get("source_url") or "").strip(),
-            str(data.get("published_at") or "").strip(),
-            1 if data.get("pinned") else 0,
-            ts,
-            ts,
-        ),
-    )
-    if commit:
-        conn.commit()
-    return get_trend(conn, target_id)
-
-
-def delete_trend(conn: sqlite3.Connection, trend_id: str) -> None:
-    get_trend(conn, trend_id)
-    conn.execute("DELETE FROM trend_topics WHERE id = ?", (trend_id,))
-    conn.commit()
-
-
-def clear_trends(conn: sqlite3.Connection, *, source: str = "live_rss", keep_pinned: bool = True) -> int:
-    src = str(source or "live_rss").strip()
-    if src not in ("live_rss", "user", "agent"):
-        raise ValueError("clear_trends only supports source in ('live_rss', 'user', 'agent')")
-    if keep_pinned:
-        cur = conn.execute("DELETE FROM trend_topics WHERE source = ? AND pinned = 0", (src,))
-    else:
-        cur = conn.execute("DELETE FROM trend_topics WHERE source = ?", (src,))
-    conn.commit()
-    return int(cur.rowcount or 0)

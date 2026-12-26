@@ -32,6 +32,15 @@ class _MockClient(LLMClient):
         sys_msg = messages[0]["content"] if messages else ""
         if "总策划" in sys_msg and "chapters" in sys_msg:
             text = '{"chapters":[{"chapter_no":2,"title":"暗哨","outline":"陆昭截获信使"}]}'
+        elif "档案编辑" in sys_msg:
+            text = (
+                '{"genre":"边塞悬疑","premise":"陆昭追查密信。","writing_rules":"冷冽短句",'
+                '"style_sample":"夜风掀开帐帘，灯火一晃。",'
+                '"characters":[{"name":"陆昭","role":"主角","current_state":"夜探驿站","always_include":true}],'
+                '"lore":[{"category":"location","title":"关外驿站","content":"风雪交加的前哨"}],'
+                '"threads":[{"title":"密信来源","kind":"foreshadow","status":"open","description":"是谁泄密"}],'
+                '"chapter_summaries":[{"chapter_no":1,"summary":"陆昭夜探驿站","timeline_marker":"雪夜·关外"}]}'
+            )
         elif "毒辣" in sys_msg:
             text = '{"overall_verdict":"开场利落","top_3_fixes":["补细节"]}'
         elif "连续性记录员" in sys_msg:
@@ -223,11 +232,57 @@ def test_mcp_server_zero_llm_roundtrip(tmp_path: Path) -> None:
     found = json.loads(call(7, "search_book", {"book_id": bid, "query": "铜镜"})["content"][0]["text"])
     assert len(found["chapters"]) == 1
 
-    # Trend Studio MCP tools + get_chapter + analyze_chapter_craft (zero-LLM, 22 tools total)
-    assert len(tools_resp["result"]["tools"]) == 22
-    assert {"list_trends", "upsert_trend", "delete_trend", "get_chapter", "analyze_chapter_craft"} <= tool_names
+    # Trend Studio + craft + longform + workspace power tools (zero-LLM, 30 tools total)
+    assert len(tools_resp["result"]["tools"]) == 30
+    assert {
+        "list_trends",
+        "upsert_trend",
+        "delete_trend",
+        "get_chapter",
+        "analyze_chapter_craft",
+        "upsert_volume",
+        "reorder_chapters",
+        "import_manuscript",
+        "list_chapter_critiques",
+        "find_in_book",
+        "replace_in_book",
+        "get_writing_stats",
+        "create_backup",
+    } <= tool_names
+    fb = json.loads(call(20, "find_in_book", {"book_id": bid, "query": "铜镜"})["content"][0]["text"])
+    assert fb["total_matches"] == 1
+    rb = json.loads(
+        call(21, "replace_in_book", {"book_id": bid, "find_text": "铜镜", "replace_text": "古镜"})["content"][0]["text"]
+    )
+    assert rb["total_replacements"] == 1
+    st = json.loads(call(22, "get_writing_stats", {"book_id": bid, "days": 14})["content"][0]["text"])
+    assert st["days"] == 14
+    bk = json.loads(call(23, "create_backup", {"tag": "mcp"})["content"][0]["text"])
+    assert bk["filename"].endswith(".db")
+    imp_mcp = json.loads(
+        call(
+            13,
+            "import_manuscript",
+            {"text": "# MCP导入书\n第一卷 起风\n第一章 敲门\n门外有人。"},
+        )["content"][0]["text"]
+    )
+    assert imp_mcp["imported_chapters"] == 1
+    imp_bid = imp_mcp["book"]["id"]
+    vol_mcp = json.loads(
+        call(14, "upsert_volume", {"book_id": imp_bid, "volume_no": 1, "title": "起风卷", "goal": "试炼"})["content"][0]["text"]
+    )
+    assert vol_mcp["title"] == "起风卷"
+    ch_imp_id = imp_mcp["chapters"][0]["id"]
+    reo_mcp = json.loads(
+        call(15, "reorder_chapters", {"book_id": imp_bid, "chapter_ids": [ch_imp_id]})["content"][0]["text"]
+    )
+    assert len(reo_mcp["chapters"]) == 1
+    crits_mcp = json.loads(
+        call(16, "list_chapter_critiques", {"chapter_ref": "1", "book_id": imp_bid})["content"][0]["text"]
+    )
+    assert crits_mcp["critiques"] == []
     ch_full = json.loads(call(11, "get_chapter", {"chapter_ref": "1", "book_id": bid})["content"][0]["text"])
-    assert ch_full["content"] == "电梯灯灭，铜镜反光。"
+    assert ch_full["content"] == "电梯灯灭，古镜反光。"
     assert ch_full["timeline_marker"] == "深夜·大厦"
     craft_mcp = json.loads(
         call(12, "analyze_chapter_craft", {"chapter_ref": "1", "book_id": bid})["content"][0]["text"]
@@ -762,3 +817,134 @@ def test_multi_provider_profiles_and_websearch_adapters(tmp_path: Path) -> None:
     cli_craft = json.loads(cli_proc.stdout)
     assert cli_craft["status"] == "ok"
     assert len(cli_craft["cliche_hits"]) == 2
+
+    # 7. New REST endpoints: volumes, reorder, insert, critique persistence, import preview/commit, docx, bad JSON
+    with TestClient(create_app(db_path=db_path, client_factory=lambda _db: _MockClient())) as client:
+        # Invalid JSON body maps cleanly to HTTP 400
+        bad_json = client.post("/api/books", content="{not-json", headers={"Content-Type": "application/json"})
+        assert bad_json.status_code == 400
+
+        # Import preview + commit
+        ms_text = "# 导入API书\n第一卷 初章\n第一章 开端\n雨点打在屋檐。\n\n第二章 转折\n灯光骤灭。"
+        prev = client.post("/api/books/import/preview", json={"text": ms_text})
+        assert prev.status_code == 200 and prev.json()["chapter_count"] == 2
+        imp = client.post("/api/books/import", json={"text": ms_text, "genre": "悬疑"})
+        assert imp.status_code == 201
+        ibook = imp.json()["book"]["id"]
+        ivol = imp.json()["volumes"][0]["id"]
+        ichs = imp.json()["chapters"]
+
+        # Summarize volume (mock client)
+        vsum = client.post(f"/api/volumes/{ivol}/summarize")
+        assert vsum.status_code == 200
+        assert vsum.json()["volume"]["summary"]
+
+        # Reorder & insert
+        reo = client.post(
+            f"/api/books/{ibook}/chapters/reorder",
+            json={"chapter_ids": [ichs[1]["id"], ichs[0]["id"]]},
+        )
+        assert reo.status_code == 200
+        assert reo.json()[0]["id"] == ichs[1]["id"]
+        ins = client.post(
+            f"/api/books/{ibook}/chapters/insert",
+            json={"after_chapter_no": 1, "title": "过渡章", "volume_id": ivol},
+        )
+        assert ins.status_code == 201 and ins.json()["chapter_no"] == 2
+
+        # Critique persistence via API
+        crit_post = client.post(f"/api/chapters/{ichs[0]['id']}/critique", json={"focus": "节奏"})
+        assert crit_post.status_code == 200
+        assert crit_post.json()["critique_record"]["id"]
+        crit_list = client.get(f"/api/chapters/{ichs[0]['id']}/critiques")
+        assert crit_list.status_code == 200 and len(crit_list.json()) == 1
+
+        # DOCX export
+        docx_res = client.get(f"/api/books/{ibook}/export?format=docx")
+        assert docx_res.status_code == 200
+        assert "wordprocessingml.document" in docx_res.headers["content-type"]
+        assert docx_res.content[:2] == b"PK"
+
+        # Workspace power tool endpoints: find, replace, stats, backups, bootstrap-memory
+        f_res = client.get(f"/api/books/{ibook}/find?q=雨点")
+        assert f_res.status_code == 200 and f_res.json()["total_matches"] == 1
+        r_res = client.post(
+            f"/api/books/{ibook}/replace",
+            json={"find_text": "雨点", "replace_text": "暴雨", "dry_run": False},
+        )
+        assert r_res.status_code == 200 and r_res.json()["total_replacements"] == 1
+        assert r_res.json().get("backup_filename")
+        st_book = client.get(f"/api/books/{ibook}/stats?days=14")
+        assert st_book.status_code == 200 and st_book.json()["days"] == 14
+        st_glob = client.get("/api/stats?days=30")
+        assert st_glob.status_code == 200 and len(st_glob.json()["daily"]) == 30
+        bk_post = client.post("/api/backups", json={"tag": "api"})
+        assert bk_post.status_code == 200 and bk_post.json()["tag"] == "api"
+        bk_list = client.get("/api/backups")
+        assert bk_list.status_code == 200 and len(bk_list.json()["backups"]) >= 1
+
+        boot = client.post(f"/api/books/{ibook}/bootstrap-memory", json={"max_chapters": 4})
+        assert boot.status_code == 200
+        assert boot.json()["applied"]["characters"] >= 1
+        boot_sse = client.post(
+            f"/api/books/{ibook}/bootstrap-memory",
+            headers={"Accept": "text/event-stream"},
+            json={"max_chapters": 4},
+        )
+        assert boot_sse.status_code == 200 and "text/event-stream" in boot_sse.headers["content-type"]
+        assert '"type": "done"' in boot_sse.text
+
+    # CLI import / volume / export --format docx / replace / stats / backup
+    imp_file = tmp_path / "cli_import.md"
+    imp_file.write_text("# CLI导入\n第一章 启程\n风吹过荒原。", encoding="utf-8")
+    imp_out = json.loads(
+        subprocess.run(
+            [sys.executable, "-m", "novelos", "--db", db_path, "book", "import", "--file", str(imp_file)],
+            capture_output=True, text=True, encoding="utf-8", check=True,
+        ).stdout
+    )
+    cbid = imp_out["book"]["id"]
+    vol_out = json.loads(
+        subprocess.run(
+            [sys.executable, "-m", "novelos", "--db", db_path, "volume", "upsert", cbid, "--title", "第一卷"],
+            capture_output=True, text=True, encoding="utf-8", check=True,
+        ).stdout
+    )
+    assert vol_out["title"] == "第一卷"
+    rep_out = json.loads(
+        subprocess.run(
+            [
+                sys.executable, "-m", "novelos", "--db", db_path,
+                "book", "replace", cbid, "--find", "荒原", "--replace", "戈壁",
+            ],
+            capture_output=True, text=True, encoding="utf-8", check=True,
+        ).stdout
+    )
+    assert rep_out["total_replacements"] == 1
+    stats_out = json.loads(
+        subprocess.run(
+            [sys.executable, "-m", "novelos", "--db", db_path, "book", "stats", "--book-id", cbid],
+            capture_output=True, text=True, encoding="utf-8", check=True,
+        ).stdout
+    )
+    assert stats_out["chapter_count"] == 1
+    bak_c = json.loads(
+        subprocess.run(
+            [sys.executable, "-m", "novelos", "--db", db_path, "backup", "create", "--tag", "cli"],
+            capture_output=True, text=True, encoding="utf-8", check=True,
+        ).stdout
+    )
+    assert bak_c["tag"] == "cli"
+    bak_l = json.loads(
+        subprocess.run(
+            [sys.executable, "-m", "novelos", "--db", db_path, "backup", "list"],
+            capture_output=True, text=True, encoding="utf-8", check=True,
+        ).stdout
+    )
+    assert len(bak_l["backups"]) >= 1
+    docx_out = tmp_path / "cli_out.docx"
+    subprocess.run(
+        [sys.executable, "-m", "novelos", "--db", db_path, "export", cbid, "--format", "docx", "--out", str(docx_out)],
+        capture_output=True, text=True, encoding="utf-8", check=True,
+    )
+    assert docx_out.exists() and docx_out.read_bytes()[:2] == b"PK"

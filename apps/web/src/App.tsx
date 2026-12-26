@@ -18,8 +18,10 @@ import { EditorActionsHandle, EditorPane } from './components/EditorPane';
 import { LeftSidebar } from './components/LeftSidebar';
 import { LibraryView } from './components/LibraryView';
 import { ModelQuickMenu } from './components/ModelQuickMenu';
+import { SearchReplaceModal } from './components/SearchReplaceModal';
 import { SettingsModal, SettingsTab } from './components/SettingsModal';
 import { UsagePopover } from './components/UsagePopover';
+import { WritingStatsModal } from './components/WritingStatsModal';
 
 export function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
@@ -49,6 +51,8 @@ export function App() {
   const [usageLoading, setUsageLoading] = useState(false);
   const [showUsage, setShowUsage] = useState(false);
   const [showExport, setShowExport] = useState(false);
+  const [showSearchReplace, setShowSearchReplace] = useState(false);
+  const [showStatsModal, setShowStatsModal] = useState(false);
   const [focusMode, setFocusMode] = useState(false);
 
   // Draft streaming state (owned here so EditorPane & CopilotPane stay in sync)
@@ -61,6 +65,11 @@ export function App() {
   const [draftThinkChars, setDraftThinkChars] = useState(0);
   const [draftThinkPreview, setDraftThinkPreview] = useState('');
   const [draftMetrics, setDraftMetrics] = useState<CallMetrics | null>(null);
+  const [reviseDiff, setReviseDiff] = useState<{
+    chapterId: string;
+    before: string;
+    after: string;
+  } | null>(null);
   const draftAbortRef = useRef<AbortController | null>(null);
 
   const editorDirtyRef = useRef(false);
@@ -197,6 +206,7 @@ export function App() {
         const ch = await api.getChapter(chapterId);
         setActiveChapter(ch);
         setDraftMetrics(null);
+        setReviseDiff((prev) => (prev && prev.chapterId !== ch.id ? null : prev));
         try {
           localStorage.setItem(`novelos_last_chapter_${ch.book_id}`, ch.id);
         } catch {
@@ -283,12 +293,26 @@ export function App() {
     return () => window.removeEventListener('focus', onFocus);
   }, [overview, draftStreaming, refreshActiveBook]);
 
+  // Ctrl+Shift+F / Cmd+Shift+F shortcut for full-book Search & Replace.
+  useEffect(() => {
+    if (!overview) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setShowSearchReplace((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [overview]);
+
   const handleStartDraft = async (opts: {
     mode: 'full' | 'continue' | 'revise';
     instruction: string;
     targetWords: number;
   }) => {
     if (!activeChapter || !overview) return;
+    const preReviseText = opts.mode === 'revise' ? activeChapter.content || '' : '';
     const controller = new AbortController();
     draftAbortRef.current = controller;
     setDraftStreaming(true);
@@ -327,6 +351,13 @@ export function App() {
           } else if (ev.type === 'done') {
             if (ev.chapter) setActiveChapter(ev.chapter);
             if (ev.metrics) setDraftMetrics(ev.metrics);
+            if (opts.mode === 'revise' && ev.chapter) {
+              setReviseDiff({
+                chapterId: ev.chapter.id,
+                before: preReviseText,
+                after: ev.chapter.content || '',
+              });
+            }
             const msg =
               opts.mode === 'continue'
                 ? '续写已完成并保存'
@@ -444,6 +475,24 @@ export function App() {
           <button
             type="button"
             className="btn btn-sm btn-ghost"
+            data-testid="open-search-replace-btn"
+            onClick={() => setShowSearchReplace(true)}
+            title="全书检索与批量替换 (Ctrl+Shift+F)"
+          >
+            🔍 全书替换
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm btn-ghost"
+            data-testid="open-stats-btn"
+            onClick={() => setShowStatsModal(true)}
+            title="日更码字统计与数据库备份"
+          >
+            📊 统计/备份
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm btn-ghost"
             onClick={() => setFocusMode((v) => !v)}
           >
             {focusMode ? '退出专注' : '专注'}
@@ -535,6 +584,15 @@ export function App() {
                   >
                     导出 JSON (.json)
                   </a>
+                  <a
+                    className="menu-item"
+                    href={api.exportUrl(overview.book.id, 'docx')}
+                    download
+                    style={{ textDecoration: 'none' }}
+                    onClick={() => setShowExport(false)}
+                  >
+                    导出 Word (.docx)
+                  </a>
                 </div>
               </div>
             )}
@@ -546,6 +604,7 @@ export function App() {
         {!focusMode && (
           <LeftSidebar
             book={overview.book}
+            volumes={overview.volumes ?? []}
             chapters={overview.chapters}
             characters={overview.characters}
             lore={overview.lore}
@@ -569,10 +628,13 @@ export function App() {
 
         <EditorPane
           chapter={activeChapter}
+          volumes={overview.volumes ?? []}
           targetWords={overview.book.target_chapter_words}
           draftStreaming={draftStreaming}
           draftStreamMode={draftStreamMode}
           draftStreamText={draftStreamText}
+          reviseDiff={reviseDiff}
+          onDismissReviseDiff={() => setReviseDiff(null)}
           hasPrevChapter={hasPrevChapter}
           hasNextChapter={hasNextChapter}
           onNavigateChapter={(dir) => {
@@ -609,6 +671,7 @@ export function App() {
                       c.id === ch.id
                         ? {
                             ...c,
+                            volume_id: ch.volume_id,
                             title: ch.title,
                             outline: ch.outline,
                             timeline_marker: ch.timeline_marker,
@@ -668,6 +731,33 @@ export function App() {
           />
         )}
       </div>
+
+      {showSearchReplace && (
+        <SearchReplaceModal
+          bookId={overview.book.id}
+          bookTitle={overview.book.title}
+          onClose={() => setShowSearchReplace(false)}
+          onLocateInChapter={(chapterId, q) => {
+            setPendingLocateQuote(q);
+            void selectChapter(chapterId);
+          }}
+          onReplaced={async () => {
+            await refreshActiveBook(true);
+          }}
+          onNotify={notify}
+        />
+      )}
+
+      {showStatsModal && (
+        <WritingStatsModal
+          book={overview.book}
+          onClose={() => setShowStatsModal(false)}
+          onBookGoalUpdated={async () => {
+            await refreshActiveBook(false);
+          }}
+          onNotify={notify}
+        />
+      )}
 
       {showSettings && (
         <SettingsModal

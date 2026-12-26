@@ -3,11 +3,14 @@ import {
   CallMetrics,
   Chapter,
   ChapterVersion,
+  VERSION_SOURCE_LABEL,
+  Volume,
   api,
   countWordsClient,
   formatShortTime,
   formatTokens,
 } from '../api';
+import { DiffModal } from './DiffModal';
 import { MetricsBar } from './MetricsBar';
 
 export interface EditorActionsHandle {
@@ -17,10 +20,13 @@ export interface EditorActionsHandle {
 
 interface EditorPaneProps {
   chapter: Chapter | null;
+  volumes?: Volume[];
   targetWords?: number;
   draftStreaming: boolean;
   draftStreamMode: 'full' | 'continue' | 'revise';
   draftStreamText: string;
+  reviseDiff?: { chapterId: string; before: string; after: string } | null;
+  onDismissReviseDiff?: () => void;
   hasPrevChapter?: boolean;
   hasNextChapter?: boolean;
   onNavigateChapter?: (dir: 'prev' | 'next') => void;
@@ -93,10 +99,13 @@ function findQuoteRange(
 
 export function EditorPane({
   chapter,
+  volumes = [],
   targetWords = 2800,
   draftStreaming,
   draftStreamMode,
   draftStreamText,
+  reviseDiff = null,
+  onDismissReviseDiff,
   hasPrevChapter = false,
   hasNextChapter = false,
   onNavigateChapter,
@@ -129,9 +138,11 @@ export function EditorPane({
     }
   });
 
-  // Version history
+  // Version history & Diff review modals
   const [showVersions, setShowVersions] = useState(false);
   const [versions, setVersions] = useState<ChapterVersion[]>([]);
+  const [compareVersion, setCompareVersion] = useState<ChapterVersion | null>(null);
+  const [showReviseDiffModal, setShowReviseDiffModal] = useState(false);
 
   // Outline AI generator (streaming + cancellable)
   const [planning, setPlanning] = useState(false);
@@ -551,6 +562,25 @@ export function EditorPane({
             <option value="revised">精修</option>
             <option value="done">定稿</option>
           </select>
+          {volumes.length > 0 && (
+            <select
+              className="select"
+              style={{ width: 118, padding: '4px 6px', fontSize: 12 }}
+              value={chapter.volume_id || ''}
+              title="所属分卷"
+              onChange={(e) => {
+                const nextVol = e.target.value || null;
+                void flushSave({ volume_id: nextVol });
+              }}
+            >
+              <option value="">未分卷</option>
+              {volumes.map((v) => (
+                <option key={v.id} value={v.id}>
+                  第{v.volume_no}卷 {v.title}
+                </option>
+              ))}
+            </select>
+          )}
           <span className="mono">{formatTokens(wordCount)}/{formatTokens(goalWords)} 字</span>
           <div className="segmented-inline" role="tablist" aria-label="视图模式">
             <button
@@ -624,7 +654,7 @@ export function EditorPane({
                     {versions.map((v) => (
                       <div key={v.id} className="item-card" style={{ padding: 8 }}>
                         <div className="item-card-head">
-                          <span className="pill">{v.source}</span>
+                          <span className="pill">{VERSION_SOURCE_LABEL[v.source] || v.source}</span>
                           <span className="muted mono" style={{ fontSize: 11 }}>
                             {formatTokens(v.word_count)} 字 · {formatShortTime(v.created_at)}
                           </span>
@@ -632,13 +662,25 @@ export function EditorPane({
                         <div className="muted" style={{ fontSize: 11 }}>
                           {v.content.slice(0, 80)}…
                         </div>
-                        <button
-                          type="button"
-                          className="btn btn-xs"
-                          onClick={() => handleRestore(v.id)}
-                        >
-                          恢复此版本
-                        </button>
+                        <div style={{ display: 'flex', gap: 6 }}>
+                          <button
+                            type="button"
+                            className="btn btn-xs"
+                            onClick={() => {
+                              setCompareVersion(v);
+                              setShowVersions(false);
+                            }}
+                          >
+                            对比
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-xs btn-primary"
+                            onClick={() => handleRestore(v.id)}
+                          >
+                            恢复此版本
+                          </button>
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -658,6 +700,46 @@ export function EditorPane({
 
       <div className="editor-scroll">
         <div className="editor-column">
+          {reviseDiff && reviseDiff.chapterId === chapter.id && !draftStreaming && (
+            <div className="revise-diff-banner" data-testid="revise-diff-banner">
+              <span>
+                ✦ 定向改稿已完成（较原稿{' '}
+                {(() => {
+                  const d = countWordsClient(reviseDiff.after) - countWordsClient(reviseDiff.before);
+                  return d >= 0 ? `+${d}` : `${d}`;
+                })()}{' '}
+                字，已保留原稿快照）
+              </span>
+              <div style={{ display: 'inline-flex', gap: 6 }}>
+                <button
+                  type="button"
+                  className="btn btn-xs btn-primary"
+                  onClick={() => setShowReviseDiffModal(true)}
+                >
+                  逐段对比 / 精细采纳
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-xs"
+                  onClick={async () => {
+                    setContent(reviseDiff.before);
+                    await flushSave({ content: reviseDiff.before }, true);
+                    onDismissReviseDiff?.();
+                    onNotify('已撤回定向改稿并恢复原稿');
+                  }}
+                >
+                  撤回原稿
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-xs btn-ghost"
+                  onClick={() => onDismissReviseDiff?.()}
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+          )}
           {viewMode === 'read' && !draftStreaming ? (
             <article className="reader-article" style={{ fontSize }} data-testid="reader-article">
               <header className="reader-head">
@@ -927,6 +1009,50 @@ export function EditorPane({
             </>
           )}
         </div>
+      )}
+
+      {compareVersion && (
+        <DiffModal
+          mode="version"
+          title={`版本对比 · ${VERSION_SOURCE_LABEL[compareVersion.source] || compareVersion.source}`}
+          subtitle={`快照时间：${formatShortTime(compareVersion.created_at)}`}
+          beforeText={content}
+          afterText={compareVersion.content}
+          beforeLabel="当前正文"
+          afterLabel="历史快照"
+          onClose={() => setCompareVersion(null)}
+          onApply={async () => {
+            const vid = compareVersion.id;
+            setCompareVersion(null);
+            await handleRestore(vid);
+          }}
+        />
+      )}
+
+      {showReviseDiffModal && reviseDiff && reviseDiff.chapterId === chapter.id && (
+        <DiffModal
+          mode="revise"
+          title="定向改稿 · 逐段审阅"
+          subtitle="可逐段选择采用改稿或保留原稿段落，保存时自动保留快照"
+          beforeText={reviseDiff.before}
+          afterText={reviseDiff.after}
+          beforeLabel="原稿"
+          afterLabel="改稿"
+          onClose={() => setShowReviseDiffModal(false)}
+          onApply={async (finalText, action) => {
+            setShowReviseDiffModal(false);
+            setContent(finalText);
+            await flushSave({ content: finalText }, true);
+            onDismissReviseDiff?.();
+            onNotify(
+              action === 'all_before'
+                ? '已全部撤回原稿'
+                : action === 'all_after'
+                  ? '已保留全部改稿'
+                  : '已按勾选段落合并保存',
+            );
+          }}
+        />
       )}
     </section>
   );

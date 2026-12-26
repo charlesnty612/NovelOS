@@ -13,8 +13,10 @@ from fastapi import FastAPI, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 
 from . import __version__
+from .api_workspace import register_workspace_routes
 from .config import REPO_ROOT, SECRET_MASK, get_db_path, mask_profile, mask_settings
 from .context import build_chapter_brief
 from .craft import analyze_chapter_craft
@@ -68,9 +70,19 @@ from .db import (
     upsert_thread,
     upsert_trend,
 )
-from .export import export_book
+from .export import export_book_bytes
+from .importers import import_manuscript, preview_manuscript_import
 from .llm import LLMClient, LLMError
+from .longform import (
+    delete_volume,
+    insert_chapter_at,
+    list_chapter_critiques,
+    list_volumes,
+    reorder_chapters,
+    upsert_volume,
+)
 from .websearch import SEARCH_PROVIDER_PRESETS, test_web_search
+from .workspace_tools import maybe_auto_daily_backup
 from .writer import (
     brainstorm_book,
     critique_chapter,
@@ -91,7 +103,24 @@ from .writer import (
     stream_plan_chapters_batch,
     stream_refresh_live_trends,
     stream_rewrite_selection,
+    stream_summarize_volume,
+    summarize_volume,
 )
+
+
+async def _read_json_dict(req: Request, *, allow_empty: bool = False) -> dict[str, Any]:
+    raw = await req.body()
+    if not raw or not raw.strip():
+        if allow_empty:
+            return {}
+        raise ValueError("请求体不能为空，需为 JSON 对象")
+    try:
+        parsed = json.loads(raw)
+    except ValueError as exc:
+        raise ValueError(f"无效的 JSON 请求体: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise ValueError("请求体必须是 JSON 对象")
+    return parsed
 
 
 def _wants_stream(req: Request, stream: bool) -> bool:
@@ -117,6 +146,10 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         init_db(resolved_db)
+        try:
+            maybe_auto_daily_backup(resolved_db)
+        except Exception:
+            pass
         yield
 
     app = FastAPI(title="NovelOS v2", version=__version__, lifespan=lifespan)
@@ -188,10 +221,10 @@ def create_app(
 
     @app.put("/api/settings")
     async def put_settings(req: Request) -> dict[str, Any]:
-        body = await req.json()
+        body = await _read_json_dict(req)
         conn = _conn()
         try:
-            updated = update_llm_settings(conn, body if isinstance(body, dict) else {})
+            updated = update_llm_settings(conn, body)
             return mask_settings(updated)
         finally:
             conn.close()
@@ -374,10 +407,7 @@ def create_app(
 
     @app.post("/api/trends/refresh")
     async def api_refresh_trends(req: Request, stream: bool = Query(False)) -> Response:
-        raw = await req.body()
-        body = json.loads(raw) if raw else {}
-        if not isinstance(body, dict):
-            body = {}
+        body = await _read_json_dict(req, allow_empty=True)
         platforms = body.get("platforms")
         custom_query = str(body.get("custom_query") or "").strip()
         synthesize = bool(body.get("synthesize", True))
@@ -398,11 +428,11 @@ def create_app(
                 media_type="text/event-stream",
                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
             )
-        return JSONResponse(content=refresh_live_trends(resolved_db, **kwargs))
+        return JSONResponse(content=await run_in_threadpool(refresh_live_trends, resolved_db, **kwargs))
 
     @app.post("/api/trends/expand")
     async def api_expand_trends(req: Request, stream: bool = Query(False)) -> Response:
-        body = await req.json()
+        body = await _read_json_dict(req)
         exclude_raw = body.get("exclude_titles")
         exclude_titles = [str(x) for x in exclude_raw] if isinstance(exclude_raw, list) else None
         kwargs = {
@@ -425,11 +455,11 @@ def create_app(
                 media_type="text/event-stream",
                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
             )
-        return JSONResponse(content=expand_trend_derivatives(resolved_db, **kwargs))
+        return JSONResponse(content=await run_in_threadpool(expand_trend_derivatives, resolved_db, **kwargs))
 
     @app.post("/api/trends/mashup")
     async def api_mashup_trends(req: Request, stream: bool = Query(False)) -> Response:
-        body = await req.json()
+        body = await _read_json_dict(req)
         exclude_raw = body.get("exclude_titles")
         exclude_titles = [str(x) for x in exclude_raw] if isinstance(exclude_raw, list) else None
         kwargs = {
@@ -447,7 +477,7 @@ def create_app(
                 media_type="text/event-stream",
                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
             )
-        return JSONResponse(content=mashup_trend_pitches(resolved_db, **kwargs))
+        return JSONResponse(content=await run_in_threadpool(mashup_trend_pitches, resolved_db, **kwargs))
 
     # ------------------------------------------------------------------
     # Books (Zero-LLM CRUD + init + AI brainstorm)
@@ -479,9 +509,34 @@ def create_app(
         finally:
             conn.close()
 
+    @app.post("/api/books/import/preview")
+    async def api_import_preview(req: Request) -> dict[str, Any]:
+        body = await _read_json_dict(req)
+        return preview_manuscript_import(
+            str(body.get("text") or ""),
+            title=str(body.get("title") or ""),
+        )
+
+    @app.post("/api/books/import", status_code=201)
+    async def api_import_book(req: Request) -> dict[str, Any]:
+        body = await _read_json_dict(req)
+        conn = _conn()
+        try:
+            return import_manuscript(
+                conn,
+                text=str(body.get("text") or ""),
+                title=str(body.get("title") or ""),
+                genre=str(body.get("genre") or ""),
+                pov=str(body.get("pov") or "第三人称限知"),
+                target_chapter_words=int(body.get("target_chapter_words") or 2800),
+                book_id=str(body.get("book_id") or "").strip() or None,
+            )
+        finally:
+            conn.close()
+
     @app.post("/api/books/brainstorm", status_code=201)
     async def api_brainstorm_book(req: Request, stream: bool = Query(False)) -> Response:
-        body = await req.json()
+        body = await _read_json_dict(req)
         kwargs = {
             "genre": str(body.get("genre") or ""),
             "style_hint": str(body.get("style_hint") or ""),
@@ -497,7 +552,9 @@ def create_app(
             )
         return JSONResponse(
             status_code=201,
-            content=brainstorm_book(resolved_db, str(body.get("idea") or ""), **kwargs),
+            content=await run_in_threadpool(
+                brainstorm_book, resolved_db, str(body.get("idea") or ""), **kwargs
+            ),
         )
 
     @app.get("/api/books/{book_id}")
@@ -547,7 +604,7 @@ def create_app(
     def api_export_book(book_id: str, format: str = Query("md")) -> Response:
         conn = _conn()
         try:
-            filename, media_type, content = export_book(conn, book_id, format)
+            filename, media_type, content = export_book_bytes(conn, book_id, format)
         finally:
             conn.close()
         encoded = quote(filename)
@@ -556,6 +613,60 @@ def create_app(
             media_type=media_type,
             headers={"Content-Disposition": f"attachment; filename*=UTF-8''{encoded}"},
         )
+
+    # ------------------------------------------------------------------
+    # Volumes (Arc management & summary)
+    # ------------------------------------------------------------------
+
+    @app.get("/api/books/{book_id}/volumes")
+    def api_list_volumes(book_id: str) -> list[dict[str, Any]]:
+        conn = _conn()
+        try:
+            get_book(conn, book_id)
+            return list_volumes(conn, book_id)
+        finally:
+            conn.close()
+
+    @app.post("/api/books/{book_id}/volumes", status_code=201)
+    async def api_create_volume(book_id: str, req: Request) -> dict[str, Any]:
+        body = await _read_json_dict(req)
+        conn = _conn()
+        try:
+            return upsert_volume(conn, book_id, body)
+        finally:
+            conn.close()
+
+    @app.patch("/api/volumes/{volume_id}")
+    async def api_update_volume(volume_id: str, req: Request) -> dict[str, Any]:
+        body = await _read_json_dict(req)
+        conn = _conn()
+        try:
+            row = conn.execute("SELECT book_id FROM volumes WHERE id = ?", (volume_id,)).fetchone()
+            if row is None:
+                raise KeyError(f"Volume not found: {volume_id}")
+            return upsert_volume(conn, row["book_id"], {**body, "id": volume_id})
+        finally:
+            conn.close()
+
+    @app.delete("/api/volumes/{volume_id}")
+    def api_delete_volume(volume_id: str) -> dict[str, bool]:
+        conn = _conn()
+        try:
+            delete_volume(conn, volume_id)
+            return {"ok": True}
+        finally:
+            conn.close()
+
+    @app.post("/api/volumes/{volume_id}/summarize")
+    async def api_summarize_volume(volume_id: str, req: Request, stream: bool = Query(False)) -> Response:
+        client = make_client(resolved_db)
+        if _wants_stream(req, stream):
+            return StreamingResponse(
+                _sse_stream(stream_summarize_volume(resolved_db, volume_id, client=client)),
+                media_type="text/event-stream",
+                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            )
+        return JSONResponse(content=await run_in_threadpool(summarize_volume, resolved_db, volume_id, client=client))
 
     # ------------------------------------------------------------------
     # Characters, Lore, Threads
@@ -697,9 +808,31 @@ def create_app(
         finally:
             conn.close()
 
+    @app.post("/api/books/{book_id}/chapters/reorder")
+    async def api_reorder_chapters(book_id: str, req: Request) -> list[dict[str, Any]]:
+        body = await _read_json_dict(req)
+        raw_ids = body.get("chapter_ids")
+        if not isinstance(raw_ids, list):
+            raise ValueError("chapter_ids must be a list of chapter IDs")
+        conn = _conn()
+        try:
+            return reorder_chapters(conn, book_id, [str(x) for x in raw_ids])
+        finally:
+            conn.close()
+
+    @app.post("/api/books/{book_id}/chapters/insert", status_code=201)
+    async def api_insert_chapter(book_id: str, req: Request) -> dict[str, Any]:
+        body = await _read_json_dict(req, allow_empty=True)
+        after_no = int(body.get("after_chapter_no") or 0)
+        conn = _conn()
+        try:
+            return insert_chapter_at(conn, book_id, after_chapter_no=after_no, data=body)
+        finally:
+            conn.close()
+
     @app.post("/api/books/{book_id}/plan-batch")
     async def api_plan_batch(book_id: str, req: Request, stream: bool = Query(False)) -> Response:
-        body = await req.json()
+        body = await _read_json_dict(req)
         kwargs = {
             "count": int(body.get("count") or 5),
             "direction": str(body.get("direction") or ""),
@@ -711,7 +844,7 @@ def create_app(
                 media_type="text/event-stream",
                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
             )
-        return JSONResponse(content=plan_chapters_batch(resolved_db, book_id, **kwargs))
+        return JSONResponse(content=await run_in_threadpool(plan_chapters_batch, resolved_db, book_id, **kwargs))
 
     @app.get("/api/chapters/{chapter_id}")
     def api_get_chapter(chapter_id: str) -> dict[str, Any]:
@@ -801,6 +934,15 @@ def create_app(
         finally:
             conn.close()
 
+    @app.get("/api/chapters/{chapter_id}/critiques")
+    def api_list_critiques(chapter_id: str, limit: int = Query(10, ge=1, le=50)) -> list[dict[str, Any]]:
+        conn = _conn()
+        try:
+            get_chapter(conn, chapter_id)
+            return list_chapter_critiques(conn, chapter_id, limit=limit)
+        finally:
+            conn.close()
+
     # ------------------------------------------------------------------
     # Memory Proposals & Direct Commit (Zero-LLM)
     # ------------------------------------------------------------------
@@ -850,10 +992,9 @@ def create_app(
 
     @app.post("/api/chapters/{chapter_id}/plan")
     async def api_plan_chapter(chapter_id: str, req: Request, stream: bool = Query(False)) -> Response:
-        raw = await req.body()
-        body = json.loads(raw) if raw else {}
+        body = await _read_json_dict(req, allow_empty=True)
         kwargs = {
-            "direction": str(body.get("direction") or "") if isinstance(body, dict) else "",
+            "direction": str(body.get("direction") or ""),
             "client": make_client(resolved_db),
         }
         if _wants_stream(req, stream):
@@ -862,7 +1003,7 @@ def create_app(
                 media_type="text/event-stream",
                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
             )
-        return JSONResponse(content=plan_chapter(resolved_db, chapter_id, **kwargs))
+        return JSONResponse(content=await run_in_threadpool(plan_chapter, resolved_db, chapter_id, **kwargs))
 
     @app.post("/api/chapters/{chapter_id}/draft")
     async def api_draft_chapter(
@@ -870,9 +1011,8 @@ def create_app(
         req: Request,
         stream: bool = Query(True),
     ) -> Response:
-        raw = await req.body()
-        body = json.loads(raw) if raw else {}
-        mode = str(body.get("mode") or "full") if isinstance(body, dict) else "full"
+        body = await _read_json_dict(req, allow_empty=True)
+        mode = str(body.get("mode") or "full")
         if mode not in ("full", "continue", "revise"):
             return JSONResponse(status_code=400, content={"detail": f"Invalid draft mode: {mode}"})
         events = stream_draft_chapter(
@@ -884,13 +1024,16 @@ def create_app(
             client=make_client(resolved_db),
         )
         if not stream:
-            done: dict[str, Any] | None = None
-            for ev in events:
-                if ev["type"] == "done":
-                    done = ev
-            if done is None:
-                raise LLMError("流意外结束")
-            return JSONResponse(content=done)
+            def _drain() -> dict[str, Any]:
+                done: dict[str, Any] | None = None
+                for ev in events:
+                    if ev["type"] == "done":
+                        done = ev
+                if done is None:
+                    raise LLMError("流意外结束")
+                return done
+
+            return JSONResponse(content=await run_in_threadpool(_drain))
         return StreamingResponse(
             _sse_stream(events),
             media_type="text/event-stream",
@@ -903,7 +1046,7 @@ def create_app(
         req: Request,
         stream: bool = Query(True),
     ) -> Response:
-        body = await req.json()
+        body = await _read_json_dict(req)
         events = stream_rewrite_selection(
             resolved_db,
             chapter_id,
@@ -915,13 +1058,16 @@ def create_app(
             client=make_client(resolved_db),
         )
         if not stream:
-            done: dict[str, Any] | None = None
-            for ev in events:
-                if ev["type"] == "done":
-                    done = ev
-            if done is None:
-                raise LLMError("流意外结束")
-            return JSONResponse(content=done)
+            def _drain() -> dict[str, Any]:
+                done: dict[str, Any] | None = None
+                for ev in events:
+                    if ev["type"] == "done":
+                        done = ev
+                if done is None:
+                    raise LLMError("流意外结束")
+                return done
+
+            return JSONResponse(content=await run_in_threadpool(_drain))
         return StreamingResponse(
             _sse_stream(events),
             media_type="text/event-stream",
@@ -930,10 +1076,9 @@ def create_app(
 
     @app.post("/api/chapters/{chapter_id}/critique")
     async def api_critique_chapter(chapter_id: str, req: Request, stream: bool = Query(False)) -> Response:
-        raw = await req.body()
-        body = json.loads(raw) if raw else {}
+        body = await _read_json_dict(req, allow_empty=True)
         kwargs = {
-            "focus": str(body.get("focus") or "") if isinstance(body, dict) else "",
+            "focus": str(body.get("focus") or ""),
             "client": make_client(resolved_db),
         }
         if _wants_stream(req, stream):
@@ -942,7 +1087,7 @@ def create_app(
                 media_type="text/event-stream",
                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
             )
-        return JSONResponse(content=critique_chapter(resolved_db, chapter_id, **kwargs))
+        return JSONResponse(content=await run_in_threadpool(critique_chapter, resolved_db, chapter_id, **kwargs))
 
     @app.post("/api/chapters/{chapter_id}/memory/extract")
     async def api_extract_memory(chapter_id: str, req: Request, stream: bool = Query(False)) -> Response:
@@ -953,7 +1098,22 @@ def create_app(
                 media_type="text/event-stream",
                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
             )
-        return JSONResponse(content=extract_chapter_memory(resolved_db, chapter_id, client=client))
+        return JSONResponse(
+            content=await run_in_threadpool(extract_chapter_memory, resolved_db, chapter_id, client=client)
+        )
+
+    # ------------------------------------------------------------------
+    # Workspace Power Tools (find/replace, writing stats, backups, bootstrap)
+    # ------------------------------------------------------------------
+
+    register_workspace_routes(
+        app,
+        resolved_db,
+        make_client,
+        _read_json_dict,
+        _wants_stream,
+        _sse_stream,
+    )
 
     # ------------------------------------------------------------------
     # Built SPA static serving (when apps/web/dist exists)
@@ -975,7 +1135,7 @@ def create_app(
             if full_path.startswith("api/"):
                 return JSONResponse(status_code=404, content={"error": "not_found"})
             candidate = (dist_dir / full_path).resolve()
-            if str(candidate).startswith(str(dist_dir.resolve())) and candidate.is_file():
+            if candidate.is_relative_to(dist_dir.resolve()) and candidate.is_file():
                 return FileResponse(str(candidate))
             return FileResponse(str(index_file))
 

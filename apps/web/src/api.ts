@@ -137,10 +137,100 @@ export interface Book {
   style_sample: string;
   pov: string;
   target_chapter_words: number;
+  daily_word_goal?: number;
   chapter_count?: number;
   total_words?: number;
   created_at: string;
   updated_at: string;
+}
+
+export interface FindMatchItem {
+  field: 'content' | 'title' | string;
+  start: number;
+  end: number;
+  match: string;
+  before: string;
+  after: string;
+}
+
+export interface FindChapterGroup {
+  chapter_id: string;
+  chapter_no: number;
+  title: string;
+  match_count: number;
+  matches: FindMatchItem[];
+}
+
+export interface FindInBookResult {
+  book_id: string;
+  query: string;
+  case_sensitive: boolean;
+  use_regex: boolean;
+  include_titles: boolean;
+  total_matches: number;
+  matched_chapters: number;
+  chapters: FindChapterGroup[];
+}
+
+export interface ReplaceInBookResult {
+  book_id: string;
+  dry_run: boolean;
+  total_replacements: number;
+  updated_chapters: number;
+  backup_filename?: string;
+  chapters: Array<{
+    chapter_id: string;
+    chapter_no: number;
+    title: string;
+    replacements: number;
+  }>;
+}
+
+export interface DailyWritingPoint {
+  date: string;
+  words_added: number;
+  words_deleted: number;
+  net_words: number;
+  edits_count: number;
+}
+
+export interface WritingStats {
+  book_id: string | null;
+  days: number;
+  daily_word_goal: number;
+  total_words: number;
+  chapter_count: number;
+  completed_chapters: number;
+  today_words_added: number;
+  today_net_words: number;
+  today_edits: number;
+  today_progress_pct: number;
+  period_words_added: number;
+  streak_days: number;
+  daily: DailyWritingPoint[];
+}
+
+export interface BackupEntry {
+  filename: string;
+  path: string;
+  size_bytes: number;
+  tag: string;
+  created_at: string;
+}
+
+export interface BootstrapMemoryResult {
+  book_id: string;
+  scanned_chapters: number[];
+  applied: {
+    book_fields_updated: number;
+    characters: number;
+    lore: number;
+    threads: number;
+    chapter_summaries: number;
+  };
+  overview: BookOverview;
+  metrics?: CallMetrics;
+  duration_ms?: number;
 }
 
 export interface Character {
@@ -183,9 +273,23 @@ export interface PlotThread {
   updated_at: string;
 }
 
+export interface Volume {
+  id: string;
+  book_id: string;
+  volume_no: number;
+  title: string;
+  summary: string;
+  goal: string;
+  chapter_count?: number;
+  word_count?: number;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface ChapterSummary {
   id: string;
   book_id: string;
+  volume_id?: string | null;
   chapter_no: number;
   title: string;
   outline: string;
@@ -213,10 +317,37 @@ export interface ChapterVersion {
 
 export interface BookOverview {
   book: Book;
+  volumes?: Volume[];
   characters: Character[];
   lore: LoreEntry[];
   threads: PlotThread[];
   chapters: ChapterSummary[];
+}
+
+export interface ImportPreviewChapter {
+  chapter_no: number;
+  title: string;
+  word_count: number;
+  volume_index: number | null;
+  excerpt: string;
+}
+
+export interface ImportPreviewResult {
+  title: string;
+  premise: string;
+  volumes: Array<{ volume_no: number; title: string }>;
+  chapter_count: number;
+  total_words: number;
+  chapters: ImportPreviewChapter[];
+  warnings: string[];
+}
+
+export interface ImportBookResult {
+  book: Book;
+  volumes: Volume[];
+  chapters: ChapterSummary[];
+  imported_chapters: number;
+  total_words: number;
 }
 
 export interface SearchChapterHit {
@@ -246,9 +377,11 @@ export interface BriefResponse {
     thread_count: number;
     recent_summary_count: number;
     older_summary_count: number;
+    volume_summary_count?: number;
     recalled_passage_count: number;
     unextracted_chapter_count?: number;
     overdue_thread_count?: number;
+    temporal_state_applied?: number;
     has_previous_tail: boolean;
     previous_chapter_no: number | null;
   };
@@ -316,6 +449,16 @@ export interface CritiqueResult {
   character_and_continuity?: { issues?: string[]; highlights?: string[] };
   pacing_and_ending_hook?: { score?: string; comment?: string };
   top_3_fixes?: string[];
+}
+
+export interface CritiqueRecord {
+  id: string;
+  book_id: string;
+  chapter_id: string;
+  focus: string;
+  model: string;
+  critique: CritiqueResult;
+  created_at: string;
 }
 
 export interface MemoryPayload {
@@ -736,6 +879,23 @@ export const api = {
   listBooks: () => requestJson<Book[]>('/api/books'),
   createBook: (payload: Partial<Book>) =>
     requestJson<Book>('/api/books', { method: 'POST', body: JSON.stringify(payload) }),
+  previewImport: (payload: { text: string; title?: string }) =>
+    requestJson<ImportPreviewResult>('/api/books/import/preview', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  importBook: (payload: {
+    text: string;
+    title?: string;
+    genre?: string;
+    pov?: string;
+    target_chapter_words?: number;
+    book_id?: string;
+  }) =>
+    requestJson<ImportBookResult>('/api/books/import', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   brainstormBook: (
     payload: {
       idea: string;
@@ -758,8 +918,70 @@ export const api = {
   getBookUsage: (bookId: string) => requestJson<BookUsageSummary>(`/api/books/${bookId}/usage`),
   searchBook: (bookId: string, q: string) =>
     requestJson<SearchResult>(`/api/books/${bookId}/search?q=${encodeURIComponent(q)}&limit=12`),
-  exportUrl: (bookId: string, format: 'md' | 'txt' | 'json') =>
+  findInBook: (
+    bookId: string,
+    params: { q: string; case_sensitive?: boolean; use_regex?: boolean; include_titles?: boolean },
+  ) => {
+    const qs = new URLSearchParams({
+      q: params.q,
+      case_sensitive: String(params.case_sensitive ?? true),
+      use_regex: String(params.use_regex ?? false),
+      include_titles: String(params.include_titles ?? false),
+    });
+    return requestJson<FindInBookResult>(`/api/books/${bookId}/find?${qs.toString()}`);
+  },
+  replaceInBook: (
+    bookId: string,
+    payload: {
+      find_text: string;
+      replace_text: string;
+      case_sensitive?: boolean;
+      use_regex?: boolean;
+      include_titles?: boolean;
+      chapter_ids?: string[];
+      dry_run?: boolean;
+    },
+  ) =>
+    requestJson<ReplaceInBookResult>(`/api/books/${bookId}/replace`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getBookStats: (bookId: string, days = 30) =>
+    requestJson<WritingStats>(`/api/books/${bookId}/stats?days=${days}`),
+  getGlobalStats: (days = 30) => requestJson<WritingStats>(`/api/stats?days=${days}`),
+  listBackups: () => requestJson<{ backups: BackupEntry[] }>('/api/backups'),
+  createBackup: (tag = 'manual') =>
+    requestJson<BackupEntry & { pruned?: number }>('/api/backups', {
+      method: 'POST',
+      body: JSON.stringify({ tag }),
+    }),
+  bootstrapBookMemory: (
+    bookId: string,
+    payload: { max_chapters?: number; overwrite_book_meta?: boolean } = {},
+    opts?: StreamCallOptions,
+  ) => streamOrJsonPost<BootstrapMemoryResult>(`/api/books/${bookId}/bootstrap-memory`, payload, opts),
+  exportUrl: (bookId: string, format: 'md' | 'txt' | 'json' | 'docx') =>
     `/api/books/${bookId}/export?format=${format}`,
+
+  listVolumes: (bookId: string) => requestJson<Volume[]>(`/api/books/${bookId}/volumes`),
+  createVolume: (bookId: string, payload: Partial<Volume>) =>
+    requestJson<Volume>(`/api/books/${bookId}/volumes`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateVolume: (volumeId: string, patch: Partial<Volume>) =>
+    requestJson<Volume>(`/api/volumes/${volumeId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  deleteVolume: (volumeId: string) =>
+    requestJson<{ ok: boolean }>(`/api/volumes/${volumeId}`, { method: 'DELETE' }),
+  summarizeVolume: (volumeId: string, opts?: StreamCallOptions) =>
+    streamOrJsonPost<{ volume: Volume; metrics?: CallMetrics; duration_ms?: number }>(
+      `/api/volumes/${volumeId}/summarize`,
+      {},
+      opts,
+    ),
 
   createCharacter: (bookId: string, payload: Partial<Character>) =>
     requestJson<Character>(`/api/books/${bookId}/characters`, {
@@ -805,6 +1027,19 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  reorderChapters: (bookId: string, chapterIds: string[]) =>
+    requestJson<ChapterSummary[]>(`/api/books/${bookId}/chapters/reorder`, {
+      method: 'POST',
+      body: JSON.stringify({ chapter_ids: chapterIds }),
+    }),
+  insertChapter: (
+    bookId: string,
+    payload: { after_chapter_no: number; title?: string; volume_id?: string | null },
+  ) =>
+    requestJson<Chapter>(`/api/books/${bookId}/chapters/insert`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   planChaptersBatch: (
     bookId: string,
     payload: { count: number; direction?: string },
@@ -838,6 +1073,8 @@ export const api = {
     ),
   getChapterCraft: (chapterId: string) =>
     requestJson<CraftReport>(`/api/chapters/${chapterId}/craft`),
+  listCritiques: (chapterId: string, limit = 10) =>
+    requestJson<CritiqueRecord[]>(`/api/chapters/${chapterId}/critiques?limit=${limit}`),
 
   listProposals: (chapterId: string) =>
     requestJson<MemoryProposal[]>(`/api/chapters/${chapterId}/memory/proposals`),
@@ -863,11 +1100,12 @@ export const api = {
       opts,
     ),
   critiqueChapter: (chapterId: string, focus = '', opts?: StreamCallOptions) =>
-    streamOrJsonPost<{ critique: CritiqueResult; metrics?: CallMetrics; duration_ms?: number }>(
-      `/api/chapters/${chapterId}/critique`,
-      { focus },
-      opts,
-    ),
+    streamOrJsonPost<{
+      critique: CritiqueResult;
+      critique_record?: CritiqueRecord;
+      metrics?: CallMetrics;
+      duration_ms?: number;
+    }>(`/api/chapters/${chapterId}/critique`, { focus }, opts),
   streamDraft: (
     chapterId: string,
     payload: { instruction?: string; mode: 'full' | 'continue' | 'revise'; target_words?: number },
@@ -943,6 +1181,17 @@ export const SEARCH_PROVIDER_LABEL: Record<string, string> = {
   bing_rss: 'Bing 新闻 RSS',
 };
 
+export const VERSION_SOURCE_LABEL: Record<string, string> = {
+  manual: '手动保存',
+  ai_draft: 'AI起草',
+  ai_revise: 'AI定向改稿',
+  ai_rewrite: 'AI划词改写',
+  agent_write: 'Agent写入',
+  agent_patch: 'Agent微调',
+  batch_replace: '全书批量替换',
+  restore: '版本恢复',
+};
+
 export function taskLabel(task: string): string {
   if (task === 'brainstorm') return 'AI 开新书';
   if (task === 'plan') return '单章细纲';
@@ -952,6 +1201,8 @@ export function taskLabel(task: string): string {
   if (task === 'revise') return '定向改稿';
   if (task === 'critique') return '毒舌审读';
   if (task === 'memory_extract') return '提炼记忆';
+  if (task === 'bootstrap_memory') return 'AI 逆向建档';
+  if (task === 'volume_summary') return '分卷摘要';
   if (task === 'trend_mashup') return '选题碰撞';
   if (task === 'trend_refresh') return '联网风向提炼';
   if (task === 'trend_expand') return '题材衍生探索';

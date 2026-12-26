@@ -33,6 +33,14 @@ from .db import (
     upsert_trend,
 )
 from .export import export_book
+from .importers import import_manuscript
+from .longform import list_chapter_critiques, reorder_chapters, upsert_volume
+from .workspace_tools import (
+    create_db_backup,
+    find_in_book_chapters,
+    get_writing_stats,
+    replace_in_book_chapters,
+)
 
 PROTOCOL_VERSION = "2024-11-05"
 
@@ -149,7 +157,9 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "create_chapter",
-        "description": "Create a new chapter slot with optional chapter_no, title, timeline_marker, and outline.",
+        "description": (
+            "Create a new chapter slot with optional chapter_no, title, timeline_marker, outline, and volume_id."
+        ),
         "inputSchema": {
             "type": "object",
             "required": ["book_id"],
@@ -159,6 +169,7 @@ TOOLS: list[dict[str, Any]] = [
                 "title": {"type": "string"},
                 "timeline_marker": {"type": "string"},
                 "outline": {"type": "string"},
+                "volume_id": {"type": "string"},
             },
         },
     },
@@ -180,7 +191,8 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "update_chapter_outline",
         "description": (
-            "Update a chapter's title, timeline_marker, outline, or status (by chapter_id or book_id+chapter_no)."
+            "Update a chapter's title, timeline_marker, outline, status, or volume_id "
+            "(by chapter_id or book_id+chapter_no)."
         ),
         "inputSchema": {
             "type": "object",
@@ -191,6 +203,7 @@ TOOLS: list[dict[str, Any]] = [
                 "title": {"type": "string"},
                 "timeline_marker": {"type": "string"},
                 "outline": {"type": "string"},
+                "volume_id": {"type": "string"},
                 "status": {"type": "string", "enum": ["outline", "draft", "revised", "done"]},
             },
         },
@@ -376,6 +389,120 @@ TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "name": "upsert_volume",
+        "description": "Create or update a book volume/arc (matched by id or book_id+volume_no, zero LLM calls).",
+        "inputSchema": {
+            "type": "object",
+            "required": ["book_id"],
+            "properties": {
+                "book_id": {"type": "string"},
+                "id": {"type": "string"},
+                "volume_no": {"type": "integer"},
+                "title": {"type": "string"},
+                "summary": {"type": "string"},
+                "goal": {"type": "string"},
+            },
+        },
+    },
+    {
+        "name": "reorder_chapters",
+        "description": "Reorder all chapters of a book sequentially and remap chapter_no references atomically.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["book_id", "chapter_ids"],
+            "properties": {
+                "book_id": {"type": "string"},
+                "chapter_ids": {"type": "array", "items": {"type": "string"}},
+            },
+        },
+    },
+    {
+        "name": "import_manuscript",
+        "description": "Parse and atomically import a TXT/Markdown manuscript (volumes & chapters) without LLM calls.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["text"],
+            "properties": {
+                "text": {"type": "string"},
+                "title": {"type": "string"},
+                "genre": {"type": "string"},
+                "pov": {"type": "string"},
+                "target_chapter_words": {"type": "integer"},
+                "book_id": {"type": "string"},
+            },
+        },
+    },
+    {
+        "name": "list_chapter_critiques",
+        "description": "List saved editorial critique records for a chapter (zero LLM calls).",
+        "inputSchema": {
+            "type": "object",
+            "required": ["chapter_ref"],
+            "properties": {
+                "chapter_ref": {"type": "string"},
+                "book_id": {"type": "string"},
+                "limit": {"type": "integer", "default": 10},
+            },
+        },
+    },
+    {
+        "name": "find_in_book",
+        "description": "Find literal or regex matches across every chapter of a book (zero LLM calls).",
+        "inputSchema": {
+            "type": "object",
+            "required": ["book_id", "query"],
+            "properties": {
+                "book_id": {"type": "string"},
+                "query": {"type": "string"},
+                "case_sensitive": {"type": "boolean", "default": True},
+                "use_regex": {"type": "boolean", "default": False},
+                "include_titles": {"type": "boolean", "default": False},
+            },
+        },
+    },
+    {
+        "name": "replace_in_book",
+        "description": (
+            "Atomically replace text across chapters with automatic per-chapter snapshots "
+            "(supports dry_run, regex, and optional chapter_ids filter; zero LLM calls)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "required": ["book_id", "find_text", "replace_text"],
+            "properties": {
+                "book_id": {"type": "string"},
+                "find_text": {"type": "string"},
+                "replace_text": {"type": "string"},
+                "case_sensitive": {"type": "boolean", "default": True},
+                "use_regex": {"type": "boolean", "default": False},
+                "include_titles": {"type": "boolean", "default": False},
+                "chapter_ids": {"type": "array", "items": {"type": "string"}},
+                "dry_run": {"type": "boolean", "default": False},
+            },
+        },
+    },
+    {
+        "name": "get_writing_stats",
+        "description": "Get daily writing activity, streak days, and goal progress (zero LLM calls).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "book_id": {"type": "string"},
+                "days": {"type": "integer", "default": 30},
+            },
+        },
+    },
+    {
+        "name": "create_backup",
+        "description": "Create a consistent online SQLite WAL backup next to the active DB file (zero LLM calls).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "tag": {"type": "string", "default": "manual"},
+            },
+        },
+    },
 ]
 
 
@@ -475,6 +602,54 @@ def handle_tool_call(db_path: str, name: str, args: dict[str, Any]) -> Any:
         if name == "analyze_chapter_craft":
             ch = get_chapter_by_ref(conn, str(args["chapter_ref"]), args.get("book_id"))
             return analyze_chapter_craft(conn, ch["book_id"], ch["id"])
+        if name == "upsert_volume":
+            return upsert_volume(conn, str(args["book_id"]), args)
+        if name == "reorder_chapters":
+            raw_ids = args.get("chapter_ids")
+            if not isinstance(raw_ids, list):
+                raise ValueError("chapter_ids must be a list")
+            return {"chapters": reorder_chapters(conn, str(args["book_id"]), [str(x) for x in raw_ids])}
+        if name == "import_manuscript":
+            return import_manuscript(
+                conn,
+                text=str(args.get("text") or ""),
+                title=str(args.get("title") or ""),
+                genre=str(args.get("genre") or ""),
+                pov=str(args.get("pov") or "第三人称限知"),
+                target_chapter_words=int(args.get("target_chapter_words") or 2800),
+                book_id=str(args.get("book_id") or "").strip() or None,
+            )
+        if name == "list_chapter_critiques":
+            ch = get_chapter_by_ref(conn, str(args["chapter_ref"]), args.get("book_id"))
+            return {"critiques": list_chapter_critiques(conn, ch["id"], limit=int(args.get("limit") or 10))}
+        if name == "find_in_book":
+            return find_in_book_chapters(
+                conn,
+                str(args["book_id"]),
+                str(args["query"]),
+                case_sensitive=bool(args.get("case_sensitive", True)),
+                use_regex=bool(args.get("use_regex", False)),
+                include_titles=bool(args.get("include_titles", False)),
+            )
+        if name == "replace_in_book":
+            raw_ids = args.get("chapter_ids")
+            ch_ids = [str(x) for x in raw_ids] if isinstance(raw_ids, list) else None
+            return replace_in_book_chapters(
+                conn,
+                str(args["book_id"]),
+                str(args["find_text"]),
+                str(args["replace_text"]),
+                case_sensitive=bool(args.get("case_sensitive", True)),
+                use_regex=bool(args.get("use_regex", False)),
+                include_titles=bool(args.get("include_titles", False)),
+                chapter_ids=ch_ids,
+                dry_run=bool(args.get("dry_run", False)),
+            )
+        if name == "get_writing_stats":
+            bid = str(args.get("book_id") or "").strip() or None
+            return get_writing_stats(conn, bid, days=int(args.get("days") or 30))
+        if name == "create_backup":
+            return create_db_backup(db_path, tag=str(args.get("tag") or "manual"))
         raise ValueError(f"Unknown tool: {name}")
     finally:
         conn.close()

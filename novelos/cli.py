@@ -43,9 +43,12 @@ from .db import (
     upsert_thread,
     upsert_trend,
 )
-from .export import export_book
+from .export import export_book, export_book_bytes
+from .importers import import_manuscript
+from .longform import delete_volume, insert_chapter_at, list_volumes, reorder_chapters, upsert_volume
 from .mcp_server import serve_stdio
 from .trends import fetch_live_trend_signals, save_raw_rss_signals
+from .workspace_tools import create_db_backup, get_writing_stats, list_db_backups, replace_in_book_chapters
 
 
 def _print_json(data: Any, pretty: bool = False) -> None:
@@ -112,6 +115,46 @@ def _build_parser() -> argparse.ArgumentParser:
     sb_upd.add_argument("--target-words", type=int)
     sb_del = bs.add_parser("delete")
     sb_del.add_argument("book_id")
+    sb_imp = bs.add_parser("import", help="Import a TXT/Markdown manuscript (zero LLM)")
+    sb_imp.add_argument("--file", required=True)
+    sb_imp.add_argument("--title", default="")
+    sb_imp.add_argument("--genre", default="")
+    sb_imp.add_argument("--pov", default="第三人称限知")
+    sb_imp.add_argument("--target-words", type=int, default=2800)
+    sb_imp.add_argument("--book-id", default=None)
+    sb_rep = bs.add_parser("replace", help="Batch replace across all chapters (zero LLM)")
+    sb_rep.add_argument("book_id")
+    sb_rep.add_argument("--find", dest="find_text", required=True)
+    sb_rep.add_argument("--replace", dest="replace_text", required=True)
+    sb_rep.add_argument("--regex", action="store_true")
+    sb_rep.add_argument("--ignore-case", action="store_true")
+    sb_rep.add_argument("--include-titles", action="store_true")
+    sb_rep.add_argument("--dry-run", action="store_true")
+    sb_stats = bs.add_parser("stats", help="Show daily writing stats and streak")
+    sb_stats.add_argument("--book-id", default=None)
+    sb_stats.add_argument("--days", type=int, default=30)
+
+    # backup
+    sp_bak = sub.add_parser("backup", help="Manage online SQLite WAL backups")
+    baks = sp_bak.add_subparsers(dest="action", required=True)
+    baks.add_parser("list")
+    sbak_c = baks.add_parser("create")
+    sbak_c.add_argument("--tag", default="manual")
+
+    # volume
+    sp_vol = sub.add_parser("volume", help="Manage book volumes/arcs")
+    vs = sp_vol.add_subparsers(dest="action", required=True)
+    sv_list = vs.add_parser("list")
+    sv_list.add_argument("book_id")
+    sv_up = vs.add_parser("upsert")
+    sv_up.add_argument("book_id")
+    sv_up.add_argument("--id")
+    sv_up.add_argument("--volume-no", type=int)
+    sv_up.add_argument("--title", required=True)
+    sv_up.add_argument("--summary")
+    sv_up.add_argument("--goal")
+    sv_del = vs.add_parser("delete")
+    sv_del.add_argument("volume_id")
 
     # char
     sp_char = sub.add_parser("char", help="Manage characters")
@@ -217,6 +260,14 @@ def _build_parser() -> argparse.ArgumentParser:
     sch_chk = chs.add_parser("check", help="Run zero-LLM literary craft diagnostic on a chapter")
     sch_chk.add_argument("chapter_ref")
     sch_chk.add_argument("--book-id")
+    sch_reo = chs.add_parser("reorder", help="Reorder all chapters in a book")
+    sch_reo.add_argument("book_id")
+    sch_reo.add_argument("--ids", required=True, help="Comma-separated ordered chapter IDs")
+    sch_ins = chs.add_parser("insert", help="Insert a new chapter after a given chapter_no")
+    sch_ins.add_argument("book_id")
+    sch_ins.add_argument("--after", type=int, default=0)
+    sch_ins.add_argument("--title", default="")
+    sch_ins.add_argument("--volume-id", default=None)
 
     # memory
     sp_mem = sub.add_parser("memory", help="Commit structured post-chapter memory (zero-LLM)")
@@ -263,9 +314,9 @@ def _build_parser() -> argparse.ArgumentParser:
     str_rss.add_argument("--limit", type=int, default=8)
 
     # export
-    sp_ex = sub.add_parser("export", help="Export book to md/txt/json")
+    sp_ex = sub.add_parser("export", help="Export book to md/txt/json/docx")
     sp_ex.add_argument("book_id")
-    sp_ex.add_argument("--format", default="md", choices=["md", "txt", "json"])
+    sp_ex.add_argument("--format", default="md", choices=["md", "txt", "json", "docx"])
     sp_ex.add_argument("--out")
 
     return p
@@ -328,6 +379,53 @@ def main(argv: list[str] | None = None) -> int:
                 out = update_book(conn, args.book_id, patch)
             elif args.action == "delete":
                 delete_book(conn, args.book_id)
+                out = {"ok": True}
+            elif args.action == "import":
+                raw_text = Path(args.file).read_text(encoding="utf-8")
+                out = import_manuscript(
+                    conn,
+                    text=raw_text,
+                    title=args.title,
+                    genre=args.genre,
+                    pov=args.pov,
+                    target_chapter_words=args.target_words,
+                    book_id=args.book_id,
+                )
+            elif args.action == "replace":
+                out = replace_in_book_chapters(
+                    conn,
+                    args.book_id,
+                    args.find_text,
+                    args.replace_text,
+                    case_sensitive=not args.ignore_case,
+                    use_regex=args.regex,
+                    include_titles=args.include_titles,
+                    dry_run=args.dry_run,
+                )
+            elif args.action == "stats":
+                out = get_writing_stats(conn, args.book_id, days=args.days)
+        elif args.cmd == "backup":
+            if args.action == "list":
+                out = {"backups": list_db_backups(db_path)}
+            elif args.action == "create":
+                out = create_db_backup(db_path, tag=args.tag)
+        elif args.cmd == "volume":
+            if args.action == "list":
+                out = list_volumes(conn, args.book_id)
+            elif args.action == "upsert":
+                out = upsert_volume(
+                    conn,
+                    args.book_id,
+                    {
+                        "id": args.id,
+                        "volume_no": args.volume_no,
+                        "title": args.title,
+                        "summary": args.summary,
+                        "goal": args.goal,
+                    },
+                )
+            elif args.action == "delete":
+                delete_volume(conn, args.volume_id)
                 out = {"ok": True}
         elif args.cmd == "char":
             if args.action == "list":
@@ -464,6 +562,14 @@ def main(argv: list[str] | None = None) -> int:
             elif args.action == "check":
                 ch = get_chapter_by_ref(conn, args.chapter_ref, args.book_id)
                 out = analyze_chapter_craft(conn, ch["book_id"], ch["id"])
+            elif args.action == "reorder":
+                cids = [x.strip() for x in args.ids.split(",") if x.strip()]
+                out = reorder_chapters(conn, args.book_id, cids)
+            elif args.action == "insert":
+                ins_data: dict[str, Any] = {"title": args.title}
+                if args.volume_id is not None:
+                    ins_data["volume_id"] = args.volume_id
+                out = insert_chapter_at(conn, args.book_id, after_chapter_no=args.after, data=ins_data)
         elif args.cmd == "memory":
             ch = get_chapter_by_ref(conn, args.chapter_ref, args.book_id)
             mode = "propose" if args.propose else "direct"
@@ -507,13 +613,20 @@ def main(argv: list[str] | None = None) -> int:
                     "errors": fetched["errors"],
                 }
         elif args.cmd == "export":
-            filename, _mt, content = export_book(conn, args.book_id, args.format)
-            if args.out:
-                Path(args.out).write_text(content, encoding="utf-8")
-                out = {"ok": True, "path": args.out, "filename": filename, "chars": len(content)}
+            if args.format == "docx":
+                if not args.out:
+                    raise ValueError("DOCX export requires --out <path>")
+                filename, _mt, raw_bytes = export_book_bytes(conn, args.book_id, "docx")
+                Path(args.out).write_bytes(raw_bytes)
+                out = {"ok": True, "path": args.out, "filename": filename, "bytes": len(raw_bytes)}
             else:
-                print(content, end="")
-                return 0
+                filename, _mt, content = export_book(conn, args.book_id, args.format)
+                if args.out:
+                    Path(args.out).write_text(content, encoding="utf-8")
+                    out = {"ok": True, "path": args.out, "filename": filename, "chars": len(content)}
+                else:
+                    print(content, end="")
+                    return 0
         else:
             parser.error(f"Unknown command: {args.cmd}")
             return 2

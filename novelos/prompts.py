@@ -213,3 +213,56 @@ TREND_EXPAND_SYSTEM = """你是顶级网文题材策划编辑，擅长围绕「�
 - golden_finger 必须是主角掌握的具体外挂/系统/神器/异能机制；严禁填写题材/标签/人设词（如「现代都市」「规则怪谈」「强设定」「反套路小人物」「男频性转」）。
 - title 必须严格使用「golden_finger + genre」格式。
 爽感多样性要求：恰好 3 条衍生玩法必须覆盖不同爽感原型（数值词条合成 / 信息差与规则漏洞 / 经营基建与投资返还 / 职业反差与迪化整顿 等），彼此差异巨大，严禁换壳重复，严禁千篇一律写成“外挂带偿债/违约/负面反噬代价”的憋屈套路。总字数控制在 1250 字以内。"""
+
+VOLUME_SUMMARY_SYSTEM = """你是经验老道的中文长篇小说连续性总编。
+请根据本卷各章摘要或细纲，提炼一份精炼、高信噪比的【分卷总览摘要】（纯文本，180-320 字，不要 Markdown 标题或 JSON）。
+必须覆盖：
+1. 本卷核心冲突与主线推进（起承转合，结局落点）；
+2. 关键角色的关系、立场、伤势或能力转折；
+3. 本卷留给下一卷的重要伏笔与未解悬念。
+只写材料中客观发生的事实，严禁脑补未写到的剧情，严禁空泛评价词。"""
+
+BOOTSTRAP_MEMORY_SYSTEM = """你是资深中文长篇小说档案编辑。请阅读已写或导入的前若干章正文，反推并整理出可直接继续连载的书本档案。
+严格只基于正文里【客观已经出现】的内容归纳，严禁脑补未写到的剧情。
+直接输出紧凑 JSON（禁止 Markdown 围栏，禁止多余解释）：
+{
+  "genre": "具体题材与赛道（6-16字）",
+  "premise": "80-140字核心卖点、主角处境与主线冲突",
+  "writing_rules": "2-4条从正文提炼的叙事/文风准则（换行分隔）",
+  "style_sample": "从正文中原样摘录最具代表性的150-220字质感样文",
+  "characters": [
+    {
+      "name": "准确姓名",
+      "role": "主角|配角|反派|线人",
+      "profile": "外貌气质、身份与核心动机",
+      "voice": "说话语气特征及1句原文或贴合人设的短例句",
+      "secrets": "正文暴露或暗示的秘密/弱点",
+      "relationships": "与主角及他人的关系",
+      "current_state": "截至所读末章的当下状态（位置/伤势/立场/掌握信息）",
+      "always_include": true
+    }
+  ],
+  "lore": [
+    {
+      "category": "world_rule|location|faction|item|timeline",
+      "title": "设定标题",
+      "content": "正文已确立的具体规则/地点/器物/势力信息",
+      "keywords": "逗号分隔触发关键词",
+      "always_include": false
+    }
+  ],
+  "threads": [
+    {
+      "title": "伏笔/主线标题",
+      "kind": "main_plot|foreshadow|subplot",
+      "status": "open|escalated|resolved",
+      "description": "悬念内容与当前进展",
+      "introduced_chapter": 1,
+      "payoff_plan": "后续可能回收方向（可选）"
+    }
+  ],
+  "chapter_summaries": [
+    {"chapter_no": 1, "summary": "90-150字客观剧情摘要", "timeline_marker": "本章时间地点"}
+  ]
+}
+要求：characters/lore/threads 若清单中已有同名条目请直接复用原名，避免重复建档；主要角色控制在 3-8 个。"""

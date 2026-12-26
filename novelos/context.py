@@ -15,6 +15,7 @@ from .db import (
     list_lore,
     list_threads,
 )
+from .longform import get_character_states_before_chapter, list_volumes
 from .prompts import WRITER_CRAFT_GUIDE
 
 PREVIOUS_TAIL_CHARS = 1200
@@ -162,7 +163,7 @@ def build_chapter_brief(
         dict(r)
         for r in conn.execute(
             """
-            SELECT id, chapter_no, title, outline, summary, timeline_marker, content, word_count, status
+            SELECT id, chapter_no, title, outline, summary, timeline_marker, content, word_count, status, volume_id
             FROM chapters
             WHERE book_id = ? AND chapter_no < ?
             ORDER BY chapter_no ASC
@@ -188,7 +189,24 @@ def build_chapter_brief(
         ]
     )
 
-    selected_characters = _select_characters(list_characters(conn, book_id), match_blob)
+    volumes = list_volumes(conn, book_id)
+    vol_by_id = {str(v["id"]): v for v in volumes}
+    current_vol_id = str(chapter.get("volume_id") or "")
+    current_vol = vol_by_id.get(current_vol_id) if current_vol_id else None
+
+    state_overrides = get_character_states_before_chapter(conn, book_id, current_no)
+    raw_selected_characters = _select_characters(list_characters(conn, book_id), match_blob)
+    selected_characters: list[dict[str, Any]] = []
+    temporal_state_applied = 0
+    for ch_item in raw_selected_characters:
+        cid = str(ch_item.get("id") or "")
+        if cid in state_overrides:
+            ch_copy = dict(ch_item)
+            ch_copy["current_state"] = state_overrides[cid]
+            selected_characters.append(ch_copy)
+            temporal_state_applied += 1
+        else:
+            selected_characters.append(ch_item)
     selected_lore = _select_lore(list_lore(conn, book_id), match_blob)
     raw_active_threads = [t for t in list_threads(conn, book_id) if t.get("status") in ("open", "escalated")]
 
@@ -263,10 +281,42 @@ def build_chapter_brief(
         lore_blocks.append("### 未完伏笔与主线\n" + "\n".join(_format_thread(t, current_no) for t in active_threads))
     lore_section = "## 四、世界观与伏笔台账\n\n" + "\n\n".join(lore_blocks) if lore_blocks else ""
 
-    # Layer 5: Story continuity (trimmable older summaries & recalled snippets + sacred prev tail)
+    # Layer 5: Story continuity (trimmable older volume/chapter summaries & recalled snippets + sacred prev tail)
+    recent_vol_ids = {str(c.get("volume_id") or "") for c in recent_chapters if c.get("volume_id")}
+    if current_vol_id:
+        recent_vol_ids.add(current_vol_id)
+
+    collapsed_vol_chapters: dict[str, list[dict[str, Any]]] = {}
+    remaining_older_chapters: list[dict[str, Any]] = []
+    for c in older_chapters:
+        vid = str(c.get("volume_id") or "")
+        vol = vol_by_id.get(vid) if vid else None
+        if (
+            vol is not None
+            and vid not in recent_vol_ids
+            and (vol.get("summary") or "").strip()
+        ):
+            collapsed_vol_chapters.setdefault(vid, []).append(c)
+        else:
+            remaining_older_chapters.append(c)
+
+    older_volume_lines: list[str] = []
+    for vid in sorted(
+        collapsed_vol_chapters.keys(),
+        key=lambda k: int(vol_by_id[k]["volume_no"]),
+    ):
+        vol = vol_by_id[vid]
+        chs = collapsed_vol_chapters[vid]
+        first_no = chs[0]["chapter_no"]
+        last_no = chs[-1]["chapter_no"]
+        older_volume_lines.append(
+            f"- **第{vol['volume_no']}卷《{vol['title'] or '未命名'}》**"
+            f"（第{first_no}–{last_no}章）：{vol['summary'].strip()}"
+        )
+
     unextracted_chapter_count = 0
     older_lines = []
-    for c in older_chapters:
+    for c in remaining_older_chapters:
         tm = f"[{c['timeline_marker']}]" if c.get("timeline_marker") else ""
         sm, is_fallback = _chapter_summary_text(c)
         if is_fallback and ((c.get("content") or "").strip() or (c.get("outline") or "").strip()):
@@ -299,6 +349,11 @@ def build_chapter_brief(
         f"## 六、本章任务：第{current_no}章《{chapter['title'] or '待起名'}》",
         f"- **目标字数**：约 {book.get('target_chapter_words') or 2800} 字",
     ]
+    if current_vol is not None:
+        vol_line = f"- **所属分卷**：第{current_vol['volume_no']}卷《{current_vol['title'] or '未命名'}》"
+        target_lines.append(vol_line)
+        if (current_vol.get("goal") or "").strip():
+            target_lines.append(f"- **本卷主线目标**：{current_vol['goal'].strip()}")
     if chapter.get("timeline_marker"):
         target_lines.append(f"- **时间与地点锚点**：{chapter['timeline_marker']}")
     if (chapter.get("outline") or "").strip():
@@ -311,8 +366,15 @@ def build_chapter_brief(
 
     craft_section = f"## 七、写作手艺提示\n{WRITER_CRAFT_GUIDE}" if include_craft_guide else ""
 
-    def _assemble(o_lines: list[str], r_lines: list[str], rec_lines: list[str]) -> str:
+    def _assemble(
+        ov_lines: list[str],
+        o_lines: list[str],
+        r_lines: list[str],
+        rec_lines: list[str],
+    ) -> str:
         hist_parts: list[str] = []
+        if ov_lines:
+            hist_parts.append("### 前卷总览\n" + "\n".join(ov_lines))
         if o_lines:
             hist_parts.append("### 早期脉络\n" + "\n".join(o_lines))
         if rec_lines:
@@ -334,17 +396,21 @@ def build_chapter_brief(
         return "\n\n---\n\n".join(s for s in sections if s.strip())
 
     budget = max(2000, int(max_chars))
-    brief_md = _assemble(older_lines, recall_lines, recent_lines)
+    brief_md = _assemble(older_volume_lines, older_lines, recall_lines, recent_lines)
     trimmed = False
-    while len(brief_md) > budget and (older_lines or recall_lines or len(recent_lines) > 2):
+    while len(brief_md) > budget and (
+        older_lines or recall_lines or older_volume_lines or len(recent_lines) > 2
+    ):
         trimmed = True
         if older_lines:
             older_lines.pop(0)
         elif recall_lines:
             recall_lines.pop()
+        elif older_volume_lines:
+            older_volume_lines.pop(0)
         else:
             recent_lines.pop(0)
-        brief_md = _assemble(older_lines, recall_lines, recent_lines)
+        brief_md = _assemble(older_volume_lines, older_lines, recall_lines, recent_lines)
 
     return {
         "book_id": book_id,
@@ -359,9 +425,11 @@ def build_chapter_brief(
             "thread_count": len(active_threads),
             "recent_summary_count": len(recent_lines),
             "older_summary_count": len(older_lines),
+            "volume_summary_count": len(older_volume_lines),
             "recalled_passage_count": len(recall_lines),
             "unextracted_chapter_count": unextracted_chapter_count,
             "overdue_thread_count": overdue_thread_count,
+            "temporal_state_applied": temporal_state_applied,
             "has_previous_tail": bool(prev_tail),
             "previous_chapter_no": prev_chapter["chapter_no"] if prev_chapter else None,
         },

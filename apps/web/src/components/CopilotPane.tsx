@@ -4,12 +4,14 @@ import {
   CallMetrics,
   Chapter,
   CraftReport,
+  CritiqueRecord,
   CritiqueResult,
   MemoryProposal,
   MemorySelection,
   api,
   formatShortTime,
 } from '../api';
+import { CritiqueSection } from './CritiqueSection';
 import { MetricsBar } from './MetricsBar';
 
 const DRAFT_DIRECTION_CHIPS = ['压紧节奏', '强化打脸爽感', '拉满悬疑压迫', '多写活人对白'];
@@ -132,6 +134,8 @@ export function CopilotPane({
   const [critiqueElapsed, setCritiqueElapsed] = useState(0);
   const [critiqueMetrics, setCritiqueMetrics] = useState<CallMetrics | null>(null);
   const [critique, setCritique] = useState<CritiqueResult | null>(null);
+  const [critiqueHistory, setCritiqueHistory] = useState<CritiqueRecord[]>([]);
+  const [activeCritiqueId, setActiveCritiqueId] = useState<string | null>(null);
   const [appliedFixIndices, setAppliedFixIndices] = useState<number[]>([]);
   const [selectedIssues, setSelectedIssues] = useState<Record<number, boolean>>({});
   const [selectedTopFixes, setSelectedTopFixes] = useState<Record<number, boolean>>({});
@@ -154,12 +158,45 @@ export function CopilotPane({
     setTargetWords(defaultTargetWords || 2800);
   }, [defaultTargetWords]);
 
+  const applyCritiqueSelectionDefaults = (result: CritiqueResult | null) => {
+    setAppliedFixIndices([]);
+    setSelectedIssues(
+      Object.fromEntries(
+        (result?.character_and_continuity?.issues || []).map((_, i) => [i, true]),
+      ),
+    );
+    setSelectedTopFixes(
+      Object.fromEntries((result?.top_3_fixes || []).map((_, i) => [i, true])),
+    );
+  };
+
   useEffect(() => {
     setCritique(null);
+    setCritiqueHistory([]);
+    setActiveCritiqueId(null);
     setCritiqueMetrics(null);
     setAppliedFixIndices([]);
     setSelectedIssues({});
     setSelectedTopFixes({});
+    if (!chapter?.id) return;
+    let cancelled = false;
+    api
+      .listCritiques(chapter.id)
+      .then((list) => {
+        if (cancelled || !Array.isArray(list)) return;
+        setCritiqueHistory(list);
+        if (list.length > 0 && list[0]?.critique) {
+          setActiveCritiqueId(list[0].id);
+          setCritique(list[0].critique);
+          applyCritiqueSelectionDefaults(list[0].critique);
+        }
+      })
+      .catch(() => {
+        // Quiet fallback if endpoint is unavailable.
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [chapter?.id]);
 
   const loadCraft = async (chapterId: string) => {
@@ -253,14 +290,14 @@ export function CopilotPane({
         },
       });
       setCritique(res.critique);
-      setSelectedIssues(
-        Object.fromEntries(
-          (res.critique.character_and_continuity?.issues || []).map((_, i) => [i, true]),
-        ),
-      );
-      setSelectedTopFixes(
-        Object.fromEntries((res.critique.top_3_fixes || []).map((_, i) => [i, true])),
-      );
+      if (res.critique_record) {
+        setCritiqueHistory((prev) => [
+          res.critique_record!,
+          ...prev.filter((item) => item.id !== res.critique_record!.id),
+        ]);
+        setActiveCritiqueId(res.critique_record.id);
+      }
+      applyCritiqueSelectionDefaults(res.critique);
       if (res.metrics) setCritiqueMetrics(res.metrics);
       await onUsageRefresh();
     } catch (err) {
@@ -523,298 +560,73 @@ export function CopilotPane({
             </p>
           </>
         ) : tab === 'critique' ? (
-          <>
-            {chapter && (chapter.content || '').trim().length >= 20 && (
-              <div className="craft-card" data-testid="craft-report-card">
-                <div className="item-card-head">
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <strong style={{ fontSize: 12 }}>零 LLM 文风体检</strong>
-                    {craft && (
-                      <span
-                        className={`pill craft-score-pill ${
-                          craft.craft_score >= 85
-                            ? 'pill-ok'
-                            : craft.craft_score >= 68
-                              ? 'pill-warn'
-                              : 'pill-danger'
-                        }`}
-                      >
-                        体检 {craft.craft_score} 分
-                      </span>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    className="btn btn-xs btn-ghost"
-                    disabled={craftLoading}
-                    onClick={() => void loadCraft(chapter.id)}
-                  >
-                    {craftLoading ? '检测中…' : '重检'}
-                  </button>
-                </div>
-
-                {craft && (
-                  <>
-                    <div className="craft-pills">
-                      <span
-                        className={`pill ${
-                          craft.length_status === 'ok' ? 'pill-ok' : 'pill-warn'
-                        }`}
-                      >
-                        篇幅 {Math.round(craft.length_ratio * 100)}%
-                      </span>
-                      <span className="pill">
-                        对白 {Math.round(craft.dialogue_ratio * 100)}%
-                      </span>
-                      <span
-                        className={`pill ${
-                          craft.short_narrative_ratio > 0.58 ? 'pill-warn' : ''
-                        }`}
-                      >
-                        短段 {Math.round(craft.short_narrative_ratio * 100)}%
-                      </span>
-                      <span className="pill">均段 {craft.avg_paragraph_chars} 字</span>
-                    </div>
-
-                    {craft.cliche_hits.length > 0 && (
-                      <div className="craft-hits">
-                        {craft.cliche_hits.map((hit) => (
-                          <button
-                            key={hit.phrase}
-                            type="button"
-                            className="craft-hit-chip"
-                            title={`点击定位：${hit.snippet}`}
-                            onClick={() => onLocateQuote?.(hit.snippet)}
-                          >
-                            {hit.phrase} ×{hit.count}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-
-                    {craft.alerts.length > 0 ? (
-                      <ul className="craft-alerts">
-                        {craft.alerts.map((a, idx) => (
-                          <li key={idx}>{a}</li>
-                        ))}
-                      </ul>
-                    ) : (
-                      <div style={{ fontSize: 12, color: 'var(--ok)' }}>
-                        节奏、对白与洁净度良好，未发现常见 AI 套话。
-                      </div>
-                    )}
-
-                    {craft.overdue_threads.length > 0 && (
-                      <div className="craft-overdue">
-                        {craft.overdue_threads.slice(0, 3).map((t) => (
-                          <span key={t.id} className="pill pill-warn">
-                            超期伏笔：{t.title}（{t.chapters_open} 章未收）
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </>
-                )}
-              </div>
-            )}
-
-            <div className="field">
-              <label>审读重点（可选）</label>
-              <input
-                className="input"
-                placeholder="默认全面毒舌审读：开场、AI味、对白、连续性、钩子"
-                value={critiqueFocus}
-                onChange={(e) => setCritiqueFocus(e.target.value)}
-              />
-            </div>
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={handleCritique}
-              disabled={critiquing || draftStreaming}
-            >
-              {critiquing ? '审读中…' : '主编毒舌审读'}
-            </button>
-
-            <MetricsBar
-              streaming={critiquing}
-              phase={critiquePhase}
-              stageText={critiqueStageText}
-              elapsedMs={critiqueElapsed}
-              thinkingChars={critiqueThinkChars}
-              thinkingPreview={critiqueThinkPreview}
-              outputChars={critiqueOutputChars}
-              metrics={critiqueMetrics}
-              onCancel={() => critiqueAbortRef.current?.abort()}
-            />
-
-            {critique && (
-              <>
-                <div className="critique-card">
-                  <strong style={{ fontSize: 12, color: 'var(--accent)' }}>总评</strong>
-                  <div>{critique.overall_verdict}</div>
-                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
-                    <span className="pill">
-                      开场钩子：{critique.opening_hook?.score || '-'}
-                    </span>
-                    <span className="pill">
-                      章末钩子：{critique.pacing_and_ending_hook?.score || '-'}
-                    </span>
-                  </div>
-                  {critique.opening_hook?.comment && (
-                    <div className="muted" style={{ fontSize: 12 }}>
-                      开场：{critique.opening_hook.comment}
-                    </div>
-                  )}
-                  {critique.pacing_and_ending_hook?.comment && (
-                    <div className="muted" style={{ fontSize: 12 }}>
-                      节奏/钩子：{critique.pacing_and_ending_hook.comment}
-                    </div>
-                  )}
-                </div>
-
-                {(critique.ai_smell_and_fluff || []).length > 0 && (
-                  <div className="critique-card">
-                    <strong style={{ fontSize: 12 }}>AI 味 / 水词点名</strong>
-                    {(critique.ai_smell_and_fluff || []).map((item, i) => (
-                      <div key={i} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                        <blockquote className="quote-block">{item.quote}</blockquote>
-                        <div style={{ fontSize: 12 }}>问题：{item.issue}</div>
-                        {item.rewrite_example && (
-                          <div style={{ fontSize: 12, color: 'var(--ok)' }}>
-                            示范：{item.rewrite_example}
-                          </div>
-                        )}
-                        {(onLocateQuote || (onReplaceQuote && item.rewrite_example)) && (
-                          <div className="critique-actions">
-                            {onLocateQuote && (
-                              <button
-                                type="button"
-                                className="btn btn-xs"
-                                onClick={() => onLocateQuote(item.quote)}
-                              >
-                                定位原文
-                              </button>
-                            )}
-                            {onReplaceQuote && item.rewrite_example && (
-                              <button
-                                type="button"
-                                className="btn btn-xs btn-primary"
-                                disabled={appliedFixIndices.includes(i)}
-                                onClick={async () => {
-                                  const ok = await onReplaceQuote(item.quote, item.rewrite_example);
-                                  if (ok !== false) {
-                                    setAppliedFixIndices((prev) =>
-                                      prev.includes(i) ? prev : [...prev, i],
-                                    );
-                                  }
-                                }}
-                              >
-                                {appliedFixIndices.includes(i) ? '已采用 ✓' : '一键采用示范'}
-                              </button>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                <div className="critique-card">
-                  <strong style={{ fontSize: 12 }}>人设与连续性</strong>
-                  {(critique.character_and_continuity?.issues || []).length === 0 ? (
-                    <div className="muted" style={{ fontSize: 12 }}>未发现明显设定漏洞</div>
-                  ) : (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
-                      {(critique.character_and_continuity?.issues || []).map((x, i) => (
-                        <label key={i} className="critique-check-item">
-                          <input
-                            type="checkbox"
-                            checked={Boolean(selectedIssues[i])}
-                            onChange={(e) =>
-                              setSelectedIssues((prev) => ({ ...prev, [i]: e.target.checked }))
-                            }
-                          />
-                          <span>{x}</span>
-                        </label>
-                      ))}
-                    </div>
-                  )}
-                  {(critique.character_and_continuity?.highlights || []).length > 0 && (
-                    <div style={{ marginTop: 4 }}>
-                      <strong style={{ fontSize: 11, color: 'var(--ok)' }}>写活了的亮点</strong>
-                      <ul style={{ margin: '4px 0 0', paddingLeft: 18, fontSize: 12 }}>
-                        {(critique.character_and_continuity?.highlights || []).map((x, i) => (
-                          <li key={i}>{x}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                </div>
-
-                {(critique.top_3_fixes || []).length > 0 && (
-                  <div className="critique-card">
-                    <strong style={{ fontSize: 12, color: 'var(--accent)' }}>最该立刻改的 3 条</strong>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 12 }}>
-                      {(critique.top_3_fixes || []).map((x, i) => (
-                        <label key={i} className="critique-check-item">
-                          <input
-                            type="checkbox"
-                            checked={Boolean(selectedTopFixes[i])}
-                            onChange={(e) =>
-                              setSelectedTopFixes((prev) => ({ ...prev, [i]: e.target.checked }))
-                            }
-                          />
-                          <span>{x}</span>
-                        </label>
-                      ))}
-                    </div>
-                    <div style={{ display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
-                      <button
-                        type="button"
-                        className="btn btn-xs btn-primary"
-                        disabled={draftStreaming || !compileSelectedCritiqueFixes()}
-                        onClick={() => {
-                          const compiled = compileSelectedCritiqueFixes();
-                          if (!compiled) {
-                            onNotify('请先勾选至少一条修改意见', true);
-                            return;
-                          }
-                          setMode('revise');
-                          setInstruction(compiled);
-                          setTab('write');
-                          onStartDraft({
-                            mode: 'revise',
-                            instruction: compiled,
-                            targetWords,
-                          });
-                        }}
-                      >
-                        ✦ 一键按选中意见改稿
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-xs"
-                        disabled={!compileSelectedCritiqueFixes()}
-                        onClick={() => {
-                          const compiled = compileSelectedCritiqueFixes();
-                          if (!compiled) {
-                            onNotify('请先勾选至少一条修改意见', true);
-                            return;
-                          }
-                          setMode('revise');
-                          setInstruction(compiled);
-                          setTab('write');
-                        }}
-                      >
-                        带入改稿栏微调
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </>
-            )}
-          </>
+          <CritiqueSection
+            hasContent={Boolean(chapter && (chapter.content || '').trim().length >= 20)}
+            craft={craft}
+            craftLoading={craftLoading}
+            onRefreshCraft={() => {
+              if (chapter) void loadCraft(chapter.id);
+            }}
+            critiqueFocus={critiqueFocus}
+            onFocusChange={setCritiqueFocus}
+            critiquing={critiquing}
+            draftStreaming={draftStreaming}
+            critiquePhase={critiquePhase}
+            critiqueStageText={critiqueStageText}
+            critiqueElapsed={critiqueElapsed}
+            critiqueThinkChars={critiqueThinkChars}
+            critiqueThinkPreview={critiqueThinkPreview}
+            critiqueOutputChars={critiqueOutputChars}
+            critiqueMetrics={critiqueMetrics}
+            onRunCritique={() => void handleCritique()}
+            onCancelCritique={() => critiqueAbortRef.current?.abort()}
+            history={critiqueHistory}
+            activeRecordId={activeCritiqueId}
+            onSelectRecord={(rec) => {
+              setActiveCritiqueId(rec.id);
+              setCritique(rec.critique);
+              applyCritiqueSelectionDefaults(rec.critique);
+            }}
+            critique={critique}
+            appliedFixIndices={appliedFixIndices}
+            selectedIssues={selectedIssues}
+            selectedTopFixes={selectedTopFixes}
+            onToggleIssue={(i, checked) =>
+              setSelectedIssues((prev) => ({ ...prev, [i]: checked }))
+            }
+            onToggleTopFix={(i, checked) =>
+              setSelectedTopFixes((prev) => ({ ...prev, [i]: checked }))
+            }
+            compiledFixes={compileSelectedCritiqueFixes()}
+            onLocateQuote={onLocateQuote}
+            onReplaceQuote={onReplaceQuote}
+            onMarkAppliedFix={(i) =>
+              setAppliedFixIndices((prev) => (prev.includes(i) ? prev : [...prev, i]))
+            }
+            onTriggerRevise={(compiled) => {
+              if (!compiled) {
+                onNotify('请先勾选至少一条修改意见', true);
+                return;
+              }
+              setMode('revise');
+              setInstruction(compiled);
+              setTab('write');
+              onStartDraft({
+                mode: 'revise',
+                instruction: compiled,
+                targetWords,
+              });
+            }}
+            onSendFixesToDraft={(compiled) => {
+              if (!compiled) {
+                onNotify('请先勾选至少一条修改意见', true);
+                return;
+              }
+              setMode('revise');
+              setInstruction(compiled);
+              setTab('write');
+            }}
+          />
         ) : (
           <>
             <button

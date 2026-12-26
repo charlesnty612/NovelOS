@@ -282,3 +282,229 @@ def test_trend_topics_seed_crud_and_filter(tmp_path: Path) -> None:
         assert g_usage["avg_tokens_per_sec"] == 50.0
     finally:
         conn.close()
+
+
+def test_longform_volumes_reorder_insert_critiques_import_and_docx(tmp_path: Path) -> None:
+    import io
+    import zipfile
+
+    from novelos.db import get_book_overview
+    from novelos.export import export_book_bytes
+    from novelos.importers import import_manuscript, preview_manuscript_import
+    from novelos.longform import (
+        delete_volume,
+        insert_chapter_at,
+        list_chapter_critiques,
+        list_volumes,
+        reorder_chapters,
+        save_chapter_critique,
+        upsert_volume,
+    )
+
+    db_path = _setup_db(tmp_path)
+    conn = get_conn(db_path)
+    try:
+        # 1. Import TXT/Markdown manuscript with volumes & chapters
+        raw_text = (
+            "# 旧城听雨录\n"
+            "民国旧书店的怪谈奇案。\n\n"
+            "第一卷 纸人街\n"
+            "第一章 雨夜敲门\n"
+            "门缝里递进来一张湿透的当票。\n\n"
+            "第二章 铜锁\n"
+            "老掌柜擦干眼镜，锁孔里全是铁锈。\n\n"
+            "第二卷 渡口灯\n"
+            "第三章 夜航船\n"
+            "雾气沉下来，船头挂起两盏白灯笼。\n"
+        )
+        preview = preview_manuscript_import(raw_text)
+        assert preview["title"] == "旧城听雨录"
+        assert len(preview["volumes"]) == 2
+        assert preview["chapter_count"] == 3
+        assert preview["total_words"] > 0
+
+        imported = import_manuscript(conn, text=raw_text, genre="民俗悬疑")
+        book_id = imported["book"]["id"]
+        assert imported["imported_chapters"] == 3
+        assert len(imported["volumes"]) == 2
+
+        vols = list_volumes(conn, book_id)
+        assert len(vols) == 2
+        assert vols[0]["chapter_count"] == 2
+        assert vols[1]["chapter_count"] == 1
+
+        # Append mode imports extra chapter without wiping existing ones
+        appended = import_manuscript(
+            conn,
+            text="第四章 回声\n钟楼敲了三下，回声却有四下。",
+            book_id=book_id,
+        )
+        assert appended["imported_chapters"] == 1
+        overview = get_book_overview(conn, book_id)
+        assert len(overview["chapters"]) == 4
+
+        ch1, ch2, ch3, ch4 = overview["chapters"]
+
+        # 2. Verify ai_revise snapshot source is preserved (not downgraded to manual)
+        save_chapter_content(conn, ch1["id"], "门缝里递进来一张染血的当票。", source="ai_revise", note="定向精修")
+        vers = list_chapter_versions(conn, ch1["id"])
+        assert vers[0]["source"] == "ai_revise"
+
+        # 3. Record character state history & thread introduced_chapter, then reorder chapters
+        upsert_character(conn, book_id, {"name": "陈砚", "role": "主角", "current_state": "初入旧书店"})
+        commit_memory(
+            conn,
+            ch2["id"],
+            {
+                "summary": "陈砚发现铜锁异状",
+                "character_updates": [{"name": "陈砚", "current_state": "掌心沾满铁锈"}],
+                "thread_updates": [{"title": "铁锈铜锁", "action": "new", "description": "锁眼带血"}],
+            },
+            mode="direct",
+        )
+        # Reorder: move ch2 to position 1
+        reordered = reorder_chapters(conn, book_id, [ch2["id"], ch1["id"], ch3["id"], ch4["id"]])
+        assert [c["id"] for c in reordered] == [ch2["id"], ch1["id"], ch3["id"], ch4["id"]]
+        assert [c["chapter_no"] for c in reordered] == [1, 2, 3, 4]
+        # Thread introduced_chapter should follow ch2 from 2 -> 1
+        rust_thread = [t for t in list_threads(conn, book_id) if t["title"] == "铁锈铜锁"][0]
+        assert rust_thread["introduced_chapter"] == 1
+        # character_state_history should also move from 2 -> 1
+        h_row = conn.execute(
+            "SELECT chapter_no FROM character_state_history WHERE book_id = ?",
+            (book_id,),
+        ).fetchone()
+        assert int(h_row["chapter_no"]) == 1
+
+        # 4. Insert chapter at position 1 (after_chapter_no=0) shifts subsequent chapters & refs up
+        inserted = insert_chapter_at(conn, book_id, after_chapter_no=0, data={"title": "序幕引子"})
+        assert inserted["chapter_no"] == 1
+        rust_thread = [t for t in list_threads(conn, book_id) if t["title"] == "铁锈铜锁"][0]
+        assert rust_thread["introduced_chapter"] == 2
+        h_row = conn.execute(
+            "SELECT chapter_no FROM character_state_history WHERE book_id = ?",
+            (book_id,),
+        ).fetchone()
+        assert int(h_row["chapter_no"]) == 2
+
+        # 5. Critique persistence
+        save_chapter_critique(
+            conn,
+            book_id,
+            ch1["id"],
+            "开场钩子",
+            {"overall_verdict": "开场冷冽", "top_3_fixes": ["收紧结尾"]},
+            model="MiniMax-M4",
+        )
+        crits = list_chapter_critiques(conn, ch1["id"])
+        assert len(crits) == 1
+        assert crits[0]["critique"]["overall_verdict"] == "开场冷冽"
+
+        # 6. Pure-stdlib DOCX export produces a valid OOXML zip archive containing Chinese text
+        fname, mtype, raw_bytes = export_book_bytes(conn, book_id, "docx")
+        assert fname.endswith(".docx")
+        assert "wordprocessingml.document" in mtype
+        with zipfile.ZipFile(io.BytesIO(raw_bytes), "r") as zf:
+            names = set(zf.namelist())
+            assert {"[Content_Types].xml", "word/document.xml", "word/styles.xml"} <= names
+            doc_xml = zf.read("word/document.xml").decode("utf-8")
+            assert "旧城听雨录" in doc_xml
+            assert "纸人街" in doc_xml
+            assert "染血的当票" in doc_xml
+
+        # 7. Delete volume unassigns chapters without deleting them
+        v_tmp = upsert_volume(conn, book_id, {"title": "临时卷"})
+        delete_volume(conn, v_tmp["id"])
+        assert len(list_volumes(conn, book_id)) == 2
+        assert len(get_book_overview(conn, book_id)["chapters"]) == 5
+    finally:
+        conn.close()
+
+
+def test_workspace_search_replace_stats_and_backups(tmp_path: Path) -> None:
+    import sqlite3
+    from datetime import datetime, timedelta
+
+    from novelos.db import create_book, create_chapter, get_chapter, update_book
+    from novelos.workspace_tools import (
+        create_db_backup,
+        find_in_book_chapters,
+        get_writing_stats,
+        list_db_backups,
+        maybe_auto_daily_backup,
+        replace_in_book_chapters,
+    )
+
+    db_path = _setup_db(tmp_path)
+    conn = get_conn(db_path)
+    try:
+        book = create_book(conn, {"title": "替换测试书", "daily_word_goal": 500})
+        bid = book["id"]
+        update_book(conn, bid, {"daily_word_goal": 600})
+        ch1 = create_chapter(conn, bid, {"chapter_no": 1, "title": "旧码头", "content": "青石桥头遇故人，OldTown风急。"})
+        ch2 = create_chapter(conn, bid, {"chapter_no": 2, "title": "归舟", "content": "oldtown夜雨，青石桥灯灭。"})
+
+        # Literal + case-insensitive + title match
+        f_lit = find_in_book_chapters(conn, bid, "青石桥", include_titles=False)
+        assert f_lit["total_matches"] == 2 and f_lit["matched_chapters"] == 2
+        f_ci = find_in_book_chapters(conn, bid, "oldtown", case_sensitive=False)
+        assert f_ci["total_matches"] == 2
+        f_title = find_in_book_chapters(conn, bid, "旧码头", include_titles=True)
+        assert f_title["total_matches"] == 1 and f_title["chapters"][0]["matches"][0]["field"] == "title"
+
+        # Invalid regex raises ValueError
+        with pytest.raises(ValueError):
+            find_in_book_chapters(conn, bid, "[unclosed", use_regex=True)
+
+        # Dry run leaves DB untouched
+        dry = replace_in_book_chapters(conn, bid, "青石桥", "白石桥", dry_run=True)
+        assert dry["dry_run"] is True and dry["total_replacements"] == 2
+        assert "青石桥" in get_chapter(conn, ch1["id"])["content"]
+
+        # Real replace with backslash safety & automatic batch_replace snapshots
+        rep = replace_in_book_chapters(conn, bid, "青石桥", r"白石桥\1号")
+        assert rep["total_replacements"] == 2 and rep["updated_chapters"] == 2
+        assert r"白石桥\1号" in get_chapter(conn, ch1["id"])["content"]
+        assert list_chapter_versions(conn, ch1["id"])[0]["source"] == "batch_replace"
+        assert r"白石桥\1号" in get_chapter(conn, ch2["id"])["content"]
+
+        # Writing stats track edits and compute streak cleanly
+        yesterday = (datetime.now().date() - timedelta(days=1)).strftime("%Y-%m-%d")
+        save_chapter_content(conn, ch1["id"], "青石桥头遇故人，OldTown风急。新增一大段文字用于统计。")
+        conn.execute(
+            """
+            INSERT INTO writing_logs (id, book_id, log_date, words_added, words_deleted, net_words, edits_count, updated_at)
+            VALUES ('wlog_yest', ?, ?, 320, 0, 320, 1, '2026-12-25T00:00:00+00:00')
+            """,
+            (bid, yesterday),
+        )
+        conn.commit()
+        st = get_writing_stats(conn, bid, days=30)
+        assert st["daily_word_goal"] == 600
+        assert st["today_words_added"] > 0
+        assert st["streak_days"] == 2
+        assert len(st["daily"]) == 30
+
+        # Online SQLite WAL backups & pruning
+        b1 = create_db_backup(db_path, tag="t1", keep=2)
+        b2 = create_db_backup(db_path, tag="t2", keep=2)
+        b3 = create_db_backup(db_path, tag="t3", keep=2)
+        assert b1["filename"] != b2["filename"]
+        assert b3["pruned"] == 1
+        bks = list_db_backups(db_path)
+        assert len(bks) == 2
+        # Verify backup integrity
+        bconn = sqlite3.connect(bks[0]["path"])
+        try:
+            assert bconn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+            assert bconn.execute("SELECT COUNT(*) FROM books").fetchone()[0] == 1
+        finally:
+            bconn.close()
+
+        # maybe_auto_daily_backup creates at most one daily backup
+        auto1 = maybe_auto_daily_backup(db_path, keep=5)
+        auto2 = maybe_auto_daily_backup(db_path, keep=5)
+        assert auto1 is not None and auto1["tag"] == "daily"
+        assert auto2 is None
+    finally:
+        conn.close()

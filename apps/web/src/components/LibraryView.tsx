@@ -11,11 +11,13 @@ import {
   formatShortTime,
   formatTokens,
 } from '../api';
+import { ImportBookModal } from './ImportBookModal';
 import { MetricsBar } from './MetricsBar';
 import { ModelQuickMenu } from './ModelQuickMenu';
 import { SettingsTab } from './SettingsModal';
 import { TopicStudioView } from './TopicStudioView';
 import { UsagePopover } from './UsagePopover';
+import { WritingStatsModal } from './WritingStatsModal';
 
 interface LibraryViewProps {
   books: Book[];
@@ -59,6 +61,8 @@ export function LibraryView({
   const [homeTab, setHomeTab] = useState<'library' | 'studio'>('library');
   const [showAiModal, setShowAiModal] = useState(false);
   const [showManualModal, setShowManualModal] = useState(false);
+  const [showImportModal, setShowImportModal] = useState(false);
+  const [showStatsModal, setShowStatsModal] = useState(false);
   const [showUsage, setShowUsage] = useState(false);
 
   const [idea, setIdea] = useState('');
@@ -224,6 +228,15 @@ export function LibraryView({
           </nav>
         </div>
         <div className="topbar-right">
+          <button
+            type="button"
+            className="btn btn-sm btn-ghost"
+            data-testid="library-stats-btn"
+            onClick={() => setShowStatsModal(true)}
+            title="全站日更码字统计与数据库备份"
+          >
+            📊 统计/备份
+          </button>
           <button type="button" className="btn btn-sm btn-ghost" onClick={onToggleTheme}>
             {theme === 'light' ? '深色' : '纸面'}
           </button>
@@ -289,6 +302,9 @@ export function LibraryView({
               <button type="button" className="btn" onClick={() => setHomeTab('studio')}>
                 🔥 选题工作台
               </button>
+              <button type="button" className="btn" onClick={() => setShowImportModal(true)}>
+                📥 导入旧稿
+              </button>
               <button type="button" className="btn" onClick={() => setShowManualModal(true)}>
                 + 空白建书
               </button>
@@ -308,6 +324,9 @@ export function LibraryView({
               <div style={{ display: 'flex', justifyContent: 'center', gap: 10, flexWrap: 'wrap' }}>
                 <button type="button" className="btn" onClick={() => setHomeTab('studio')}>
                   🔥 逛选题工作台
+                </button>
+                <button type="button" className="btn" onClick={() => setShowImportModal(true)}>
+                  📥 导入旧稿
                 </button>
                 <button type="button" className="btn" onClick={() => setShowManualModal(true)}>
                   空白建书
@@ -542,6 +561,27 @@ export function LibraryView({
             </div>
           </div>
         </div>
+      )}
+
+      {showStatsModal && (
+        <WritingStatsModal
+          book={null}
+          onClose={() => setShowStatsModal(false)}
+          onNotify={onNotify}
+        />
+      )}
+
+      {showImportModal && (
+        <ImportBookModal
+          onClose={() => setShowImportModal(false)}
+          onImported={async (bookId, importedTitle, chapterCount) => {
+            setShowImportModal(false);
+            await onBooksChanged();
+            onNotify(`已导入《${importedTitle}》（${chapterCount} 章）`);
+            onOpenBook(bookId);
+          }}
+          onNotify={onNotify}
+        />
       )}
     </div>
   );

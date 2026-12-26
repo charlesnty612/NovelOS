@@ -180,3 +180,98 @@ def test_brief_given_name_match_overdue_thread_and_summary_fallback(tmp_path: Pa
         assert res["active_threads"][0] == "院门黑水"
     finally:
         conn.close()
+
+
+def test_brief_temporal_character_state_and_volume_summary_compression(tmp_path: Path) -> None:
+    from novelos.db import commit_memory, upsert_character
+    from novelos.longform import upsert_volume
+
+    db_path = str(tmp_path / "temporal_vol.db")
+    init_db(db_path)
+    conn = get_conn(db_path)
+    try:
+        book = init_book_bundle(conn, {"title": "长卷测试"})["book"]
+        bid = book["id"]
+        vol1 = upsert_volume(
+            conn,
+            bid,
+            {
+                "volume_no": 1,
+                "title": "雾都起局",
+                "summary": "林烬在雾都夺下旧钟楼，与顾衡决裂并发现血契残页。",
+                "goal": "立住立足点",
+            },
+        )
+        vol2 = upsert_volume(
+            conn,
+            bid,
+            {
+                "volume_no": 2,
+                "title": "北境行",
+                "summary": "",
+                "goal": "北上查明血契来源",
+            },
+        )
+        upsert_character(conn, bid, {"name": "林烬", "role": "主角", "current_state": "初始状态", "always_include": True})
+        upsert_character(conn, bid, {"name": "无历史角", "role": "配角", "current_state": "旧模式状态", "always_include": True})
+
+        chs = []
+        for n in range(1, 10):
+            vid = vol1["id"] if n <= 3 else vol2["id"]
+            c = create_chapter(
+                conn,
+                bid,
+                {"chapter_no": n, "title": f"第{n}节", "volume_id": vid, "summary": f"第{n}章细摘要"},
+            )
+            save_chapter_content(conn, c["id"], f"这是第{n}章正文尾段。", source="agent_write")
+            chs.append(c)
+
+        # Record state at ch2 and ch8 (future spoiler relative to ch3!)
+        commit_memory(
+            conn,
+            chs[1]["id"],
+            {"character_updates": [{"name": "林烬", "current_state": "第2章状态：左手包扎"}]},
+            mode="direct",
+        )
+        commit_memory(
+            conn,
+            chs[7]["id"],
+            {"character_updates": [{"name": "林烬", "current_state": "第8章剧透：已成北境侯"}]},
+            mode="direct",
+        )
+        # Rewriting ch3 must see ch2 state, NOT ch8 future spoiler; character with no history falls back.
+        brief_ch3 = build_chapter_brief(conn, bid, chs[2]["id"])
+        assert "第2章状态：左手包扎" in brief_ch3["brief_markdown"]
+        assert "第8章剧透：已成北境侯" not in brief_ch3["brief_markdown"]
+        assert "旧模式状态" in brief_ch3["brief_markdown"]
+        assert brief_ch3["stats"]["temporal_state_applied"] == 1
+        assert "所属分卷" in brief_ch3["brief_markdown"] and "雾都起局" in brief_ch3["brief_markdown"]
+
+        # Committing memory on an earlier chapter (ch1) must NOT clobber latest characters.current_state (ch8).
+        commit_memory(
+            conn,
+            chs[0]["id"],
+            {"character_updates": [{"name": "林烬", "current_state": "第1章状态：安然无恙"}]},
+            mode="direct",
+        )
+        latest_state = conn.execute(
+            "SELECT current_state FROM characters WHERE book_id = ? AND name = '林烬'", (bid,)
+        ).fetchone()["current_state"]
+        assert latest_state == "第8章剧透：已成北境侯"
+
+        # Writing ch10 (vol2): vol1 chapters are all in older_chapters and have volume summary -> collapsed!
+        ch10 = create_chapter(
+            conn,
+            bid,
+            {"chapter_no": 10, "title": "雪关", "volume_id": vol2["id"], "outline": "林烬抵达雪关。"},
+        )
+        brief_ch10 = build_chapter_brief(conn, bid, ch10["id"])
+        assert "### 前卷总览" in brief_ch10["brief_markdown"]
+        assert "雾都起局" in brief_ch10["brief_markdown"]
+        assert "第1–3章" in brief_ch10["brief_markdown"]
+        assert "第1章细摘要" not in brief_ch10["brief_markdown"]
+        assert brief_ch10["stats"]["volume_summary_count"] == 1
+        assert "北上查明血契来源" in brief_ch10["brief_markdown"]
+        assert "第8章剧透：已成北境侯" in brief_ch10["brief_markdown"]
+    finally:
+        conn.close()

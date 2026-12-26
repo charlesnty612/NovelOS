@@ -25,10 +25,11 @@ NovelOS v2 在 Agent 模式下是**零内置 LLM、零 API Key** 的本地工具
 }
 ```
 
-可用工具（全部直连 `data/novelos_v2.db`，零 LLM 调用，共 22 个）：
-- 书与设定：`list_books`、`init_book`、`get_book_overview`、`update_book`、`upsert_character`、`upsert_lore`、`upsert_thread`
-- 章节与写作：`create_chapter`、`get_chapter`、`update_chapter_outline`、`get_chapter_brief`、`save_chapter_content`、`patch_chapter_content`、`analyze_chapter_craft`
-- 记忆与版本：`commit_chapter_memory`、`search_book`、`list_chapter_versions`、`restore_chapter_version`、`export_book`
+可用工具（全部直连 `data/novelos_v2.db`，零 LLM 调用，共 30 个）：
+- 书与设定：`list_books`、`init_book`、`get_book_overview`、`update_book`、`upsert_character`、`upsert_lore`、`upsert_thread`、`upsert_volume`
+- 章节与写作：`create_chapter`、`get_chapter`、`update_chapter_outline`、`reorder_chapters`、`get_chapter_brief`、`save_chapter_content`、`patch_chapter_content`、`analyze_chapter_craft`、`list_chapter_critiques`
+- 全书工具、统计与备份：`find_in_book`、`replace_in_book`、`get_writing_stats`、`create_backup`
+- 记忆、导入与导出：`commit_chapter_memory`、`search_book`、`list_chapter_versions`、`restore_chapter_version`、`import_manuscript`、`export_book`
 - 选题与风向：`list_trends`、`upsert_trend`、`delete_trend`（外部 Agent 联网调研到近期爆款题材后，可直接写入用户的「选题工作台」供网页端一键碰撞和开书）
 
 ## 方式二：零依赖 CLI（直连 SQLite，无需启动 Web 服务）
