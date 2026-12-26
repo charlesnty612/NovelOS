@@ -745,7 +745,7 @@ export function SettingsModal({
               </p>
 
               <div className="section-head">
-                <span>1. 原生 stdio MCP Server 配置（21 个零 LLM 工具）</span>
+                <span>1. 原生 stdio MCP Server 配置（22 个零 LLM 工具）</span>
                 <button
                   type="button"
                   className="btn btn-xs"

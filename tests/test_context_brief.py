@@ -124,3 +124,59 @@ def test_brief_budget_trims_history_but_preserves_tail_and_outline(tmp_path: Pat
         assert "神圣本章细纲绝对不能被裁掉" in tight["brief_markdown"]
     finally:
         conn.close()
+
+
+def test_brief_given_name_match_overdue_thread_and_summary_fallback(tmp_path: Path) -> None:
+    from novelos.db import upsert_character, upsert_thread
+
+    db_path = str(tmp_path / "v4_brief.db")
+    init_db(db_path)
+    conn = get_conn(db_path)
+    try:
+        book = init_book_bundle(conn, {"title": "长篇连续性测试"})["book"]
+        upsert_character(conn, book["id"], {"name": "沈青梧", "role": "女主", "always_include": False})
+        upsert_character(conn, book["id"], {"name": "顾明远", "role": "配角", "always_include": False})
+        upsert_character(conn, book["id"], {"name": "周明远", "role": "配角", "always_include": False})
+        upsert_thread(
+            conn,
+            book["id"],
+            {
+                "title": "旧铜铃",
+                "kind": "foreshadow",
+                "status": "open",
+                "introduced_chapter": 1,
+                "description": "铃舌刻着师父名号",
+            },
+        )
+        upsert_thread(
+            conn,
+            book["id"],
+            {
+                "title": "院门黑水",
+                "kind": "foreshadow",
+                "status": "escalated",
+                "introduced_chapter": 6,
+                "description": "黑水开始逆流",
+            },
+        )
+        ch1 = create_chapter(conn, book["id"], {"chapter_no": 1, "title": "入巷", "outline": "主角夜探戏院。"})
+        save_chapter_content(conn, ch1["id"], "雨夜入巷，门锁响了一声。他看见门槛渗出水迹，随后走上台阶。", source="agent_write")
+        ch7 = create_chapter(
+            conn,
+            book["id"],
+            {"chapter_no": 7, "title": "重返", "outline": "青梧发现院门黑水，同时联系明远。"},
+        )
+        res = build_chapter_brief(conn, book["id"], ch7["id"])
+        # Unique 2-char Chinese given name matches; ambiguous suffix "明远" does not falsely pick both.
+        assert "沈青梧" in res["selected_characters"]
+        assert "顾明远" not in res["selected_characters"]
+        assert "周明远" not in res["selected_characters"]
+        # Fallback excerpt used instead of blank placeholder.
+        assert "（未提炼摘要·节选）" in res["brief_markdown"]
+        assert res["stats"]["unextracted_chapter_count"] >= 1
+        # Overdue thread annotated and matched/escalated thread sorted first.
+        assert res["stats"]["overdue_thread_count"] == 1
+        assert "已埋6章未收" in res["brief_markdown"]
+        assert res["active_threads"][0] == "院门黑水"
+    finally:
+        conn.close()

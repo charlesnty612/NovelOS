@@ -34,6 +34,7 @@ from .prompts import (
     CRITIQUE_SYSTEM,
     MEMORY_EXTRACT_SYSTEM,
     PLANNER_SYSTEM,
+    REVISE_WRITER_ADDON,
     REWRITE_PRESETS,
     REWRITE_SYSTEM,
     TREND_EXPAND_SYSTEM,
@@ -206,14 +207,23 @@ def stream_plan_chapter(
     conn = get_conn(db_path)
     try:
         ch = get_chapter(conn, chapter_id)
+        book = get_book(conn, ch["book_id"])
         brief = build_chapter_brief(conn, ch["book_id"], chapter_id, include_current_draft=False)
     finally:
         conn.close()
 
     llm = client or get_client(db_path)
+    goal_words = int(book.get("target_chapter_words") or 2800)
+    expand_note = ""
+    if (ch.get("outline") or "").strip():
+        expand_note = (
+            f"\n注意：本章已有简略细纲，请保留其核心冲突与钩子并扩充为饱满的 6 板块场景节拍，"
+            f"确保篇幅足够撑起约 {goal_words} 字正文（除非作者方向明确要求重写）。"
+        )
     user_prompt = (
         f"{brief['brief_markdown']}\n\n---\n\n"
-        f"作者额外方向：{direction.strip() or '沿主线与前情自然升级冲突，设计强爽点与钩子。'}\n"
+        f"作者额外方向：{direction.strip() or '沿主线与前情自然升级冲突，设计强爽点与钩子。'}"
+        f"{expand_note}\n"
         "请直接输出本章 6 板块细纲。"
     )
     yield {"type": "stage", "stage": "planning", "message": "正在结合前情与上章尾段构思 6 板块细纲…"}
@@ -388,22 +398,50 @@ def stream_draft_chapter(
     target_words: int | None = None,
     client: LLMClient | None = None,
 ) -> Iterator[dict[str, Any]]:
+    if mode not in ("full", "continue", "revise"):
+        raise ValueError(f"Unsupported draft mode: {mode}")
     is_continue = mode == "continue"
+    is_revise = mode == "revise"
     conn = get_conn(db_path)
     try:
         ch = get_chapter(conn, chapter_id)
+        if is_revise and not (ch.get("content") or "").strip():
+            raise ValueError("当前章节正文为空，无法定向改稿")
         book = get_book(conn, ch["book_id"])
-        brief = build_chapter_brief(conn, ch["book_id"], chapter_id, include_current_draft=is_continue)
+        brief = build_chapter_brief(
+            conn,
+            ch["book_id"],
+            chapter_id,
+            include_current_draft=(is_continue or is_revise),
+        )
     finally:
         conn.close()
 
     goal_words = int(target_words or book.get("target_chapter_words") or 2800)
-    system_prompt = WRITER_SYSTEM + ("\n\n" + CONTINUE_WRITER_ADDON if is_continue else "")
-    extra = f"\n\n作者本轮特别要求：{instruction.strip()}" if (instruction or "").strip() else ""
     if is_continue:
+        system_prompt = WRITER_SYSTEM + "\n\n" + CONTINUE_WRITER_ADDON
         task_line = f"请无缝续写当前草稿的下文，建议再写约 {goal_words} 字，直达本章钩子收尾。"
+        extra = f"\n\n作者本轮特别要求：{instruction.strip()}" if (instruction or "").strip() else ""
+    elif is_revise:
+        system_prompt = WRITER_SYSTEM + "\n\n" + REVISE_WRITER_ADDON
+        task_line = (
+            f"请严格按照下方修改意见对「当前已写草稿」进行保底定向精修，目标完整正文约 {goal_words} 字，"
+            "修补全部指定问题并保持优秀段落原汁原味。"
+        )
+        extra = (
+            f"\n\n【修改意见（请逐条落实）】\n{instruction.strip()}"
+            if (instruction or "").strip()
+            else "\n\n【修改意见】全面去 AI 味、修补物理空间/逻辑细节、恢复自然段落呼吸感并强化结尾钩子。"
+        )
     else:
-        task_line = f"请写出本章完整正文，目标约 {goal_words} 字（允许上下浮动约 15%，重在节奏与画面，绝不注水）。"
+        system_prompt = WRITER_SYSTEM
+        min_w = int(goal_words * 0.88)
+        max_w = int(goal_words * 1.15)
+        task_line = (
+            f"请写出本章完整正文，目标约 {goal_words} 字"
+            f"（建议落在 {min_w}–{max_w} 字之间，把每个节拍演透，不要提前草草收尾，重在节奏与画面，绝不注水）。"
+        )
+        extra = f"\n\n作者本轮特别要求：{instruction.strip()}" if (instruction or "").strip() else ""
     user_prompt = f"{brief['brief_markdown']}\n\n---\n\n{task_line}{extra}"
 
     llm = client or get_client(db_path)
@@ -429,21 +467,28 @@ def stream_draft_chapter(
     existing = (ch.get("content") or "").rstrip()
     final_content = f"{existing}\n\n{generated}".strip() if (is_continue and existing) else generated
 
+    if is_revise:
+        save_source, save_note, usage_task = "ai_revise", "AI 定向精修", "revise"
+    elif is_continue:
+        save_source, save_note, usage_task = "ai_draft", "AI 续写", "continue"
+    else:
+        save_source, save_note, usage_task = "ai_draft", "AI 起草", "draft"
+
     conn = get_conn(db_path)
     try:
         updated = save_chapter_content(
             conn,
             chapter_id,
             final_content,
-            source="ai_draft",
-            note="AI 续写" if is_continue else "AI 起草",
+            source=save_source,
+            note=save_note,
             snapshot_previous=True,
         )
         log_usage(
             conn,
             ch["book_id"],
             chapter_id,
-            "continue" if is_continue else "draft",
+            usage_task,
             llm.model,
             done_ev["usage"],
             done_ev["duration_ms"],

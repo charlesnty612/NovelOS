@@ -53,7 +53,7 @@ export function App() {
 
   // Draft streaming state (owned here so EditorPane & CopilotPane stay in sync)
   const [draftStreaming, setDraftStreaming] = useState(false);
-  const [draftStreamMode, setDraftStreamMode] = useState<'full' | 'continue'>('full');
+  const [draftStreamMode, setDraftStreamMode] = useState<'full' | 'continue' | 'revise'>('full');
   const [draftStreamText, setDraftStreamText] = useState('');
   const [draftPhase, setDraftPhase] = useState<'thinking' | 'writing'>('thinking');
   const [draftElapsedMs, setDraftElapsedMs] = useState(0);
@@ -284,7 +284,7 @@ export function App() {
   }, [overview, draftStreaming, refreshActiveBook]);
 
   const handleStartDraft = async (opts: {
-    mode: 'full' | 'continue';
+    mode: 'full' | 'continue' | 'revise';
     instruction: string;
     targetWords: number;
   }) => {
@@ -327,7 +327,13 @@ export function App() {
           } else if (ev.type === 'done') {
             if (ev.chapter) setActiveChapter(ev.chapter);
             if (ev.metrics) setDraftMetrics(ev.metrics);
-            notify(opts.mode === 'continue' ? '续写已完成并保存' : '本章草稿已生成并保存');
+            const msg =
+              opts.mode === 'continue'
+                ? '续写已完成并保存'
+                : opts.mode === 'revise'
+                  ? '定向精修已完成并保留原稿快照'
+                  : '本章草稿已生成并保存';
+            notify(msg);
           } else if (ev.type === 'error') {
             throw new Error(ev.error);
           }
@@ -573,6 +579,20 @@ export function App() {
             const nextIdx = dir === 'prev' ? activeIdx - 1 : activeIdx + 1;
             const target = overview.chapters[nextIdx];
             if (target) void selectChapter(target.id);
+          }}
+          onCreateNextChapter={() => {
+            if (!overview || draftStreaming) return;
+            void (async () => {
+              try {
+                if (editorFlushRef.current) await editorFlushRef.current();
+                const ch = await api.createChapter(overview.book.id, { title: '新章节' });
+                await refreshActiveBook(false);
+                await selectChapter(ch.id);
+                notify(`已新建第 ${ch.chapter_no} 章`);
+              } catch (err) {
+                notify(err instanceof Error ? err.message : '新建章节失败', true);
+              }
+            })();
           }}
           onOpenMemoryTab={() => setCopilotTab('memory')}
           pendingLocateQuote={pendingLocateQuote}

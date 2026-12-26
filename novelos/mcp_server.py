@@ -8,6 +8,7 @@ from typing import Any
 
 from . import __version__
 from .context import build_chapter_brief
+from .craft import analyze_chapter_craft
 from .db import (
     commit_memory,
     create_chapter,
@@ -359,6 +360,22 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {"trend_id": {"type": "string"}},
         },
     },
+    {
+        "name": "analyze_chapter_craft",
+        "description": (
+            "Run a fast zero-LLM literary craft diagnostic on a chapter: AI cliché hits with verbatim snippets, "
+            "choppy PPT paragraph rhythm, dialogue ratio, sentence-crutch density, word-count fit, "
+            "missing outline characters, and overdue foreshadowing threads."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "required": ["chapter_ref"],
+            "properties": {
+                "chapter_ref": {"type": "string"},
+                "book_id": {"type": "string"},
+            },
+        },
+    },
 ]
 
 
@@ -455,6 +472,9 @@ def handle_tool_call(db_path: str, name: str, args: dict[str, Any]) -> Any:
         if name == "delete_trend":
             delete_trend(conn, str(args["trend_id"]))
             return {"ok": True}
+        if name == "analyze_chapter_craft":
+            ch = get_chapter_by_ref(conn, str(args["chapter_ref"]), args.get("book_id"))
+            return analyze_chapter_craft(conn, ch["book_id"], ch["id"])
         raise ValueError(f"Unknown tool: {name}")
     finally:
         conn.close()

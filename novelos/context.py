@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
+from collections import Counter
 from typing import Any
 
 from .db import (
@@ -34,14 +36,26 @@ def _tail_excerpt(text: str, max_chars: int = PREVIOUS_TAIL_CHARS) -> str:
     return window.strip()
 
 
+_CJK_3_RE = re.compile(r"^[\u4e00-\u9fff]{3}$")
+
+
 def _select_characters(
     characters: list[dict[str, Any]],
     match_blob: str,
 ) -> list[dict[str, Any]]:
+    suffix_counts: Counter[str] = Counter()
+    for ch in characters:
+        name = (ch.get("name") or "").strip()
+        if _CJK_3_RE.match(name):
+            suffix_counts[name[-2:]] += 1
+
     selected: list[dict[str, Any]] = []
     for ch in characters:
         name = (ch.get("name") or "").strip()
-        if ch.get("always_include") or (name and name in match_blob):
+        given_match = bool(
+            _CJK_3_RE.match(name) and suffix_counts[name[-2:]] == 1 and name[-2:] in match_blob
+        )
+        if ch.get("always_include") or (name and name in match_blob) or given_match:
             selected.append(ch)
     if not selected:
         selected = characters[:6]
@@ -86,13 +100,46 @@ def _format_lore(entry: dict[str, Any]) -> str:
     return f"- **[{cat}] {entry['title']}**：{(entry.get('content') or '').strip()}"
 
 
-def _format_thread(thread: dict[str, Any]) -> str:
+def _thread_overdue_gap(thread: dict[str, Any], current_no: int) -> int:
+    intro = thread.get("introduced_chapter")
+    if intro is None:
+        return 0
+    try:
+        gap = int(current_no) - int(intro)
+    except (TypeError, ValueError):
+        return 0
+    return gap if gap >= 5 else 0
+
+
+def _format_thread(thread: dict[str, Any], current_no: int = 1) -> str:
     intro = f"第{thread['introduced_chapter']}章" if thread.get("introduced_chapter") else "早期"
+    gap = _thread_overdue_gap(thread, current_no)
+    overdue_tag = f"· 已埋{gap}章未收" if gap >= 5 else ""
     desc = thread.get("description") or ""
-    parts = [f"- **[{thread['kind']}/{thread['status']}] {thread['title']}**（埋于{intro}）：{desc}"]
+    parts = [f"- **[{thread['kind']}/{thread['status']}] {thread['title']}**（埋于{intro}{overdue_tag}）：{desc}"]
     if (thread.get("payoff_plan") or "").strip():
         parts.append(f"  - 回收方向：{thread['payoff_plan'].strip()}")
     return "\n".join(parts)
+
+
+def _chapter_summary_text(ch: dict[str, Any]) -> tuple[str, bool]:
+    """Return summary text and whether it is a zero-LLM fallback excerpt (unextracted)."""
+    sm = (ch.get("summary") or "").strip()
+    if sm:
+        return sm, False
+    outline = re.sub(r"\s+", " ", (ch.get("outline") or "").strip())
+    if outline:
+        excerpt = outline[:140] + ("…" if len(outline) > 140 else "")
+        return f"（未提炼摘要·节选）{excerpt}", True
+    content = (ch.get("content") or "").strip()
+    if content:
+        flat = re.sub(r"\s+", " ", content)
+        if len(flat) <= 140:
+            excerpt = flat
+        else:
+            excerpt = f"{flat[:68]} …… {flat[-68:]}"
+        return f"（未提炼摘要·节选）{excerpt}", True
+    return "（暂无摘要）", True
 
 
 def build_chapter_brief(
@@ -115,7 +162,7 @@ def build_chapter_brief(
         dict(r)
         for r in conn.execute(
             """
-            SELECT id, chapter_no, title, summary, timeline_marker, content, word_count, status
+            SELECT id, chapter_no, title, outline, summary, timeline_marker, content, word_count, status
             FROM chapters
             WHERE book_id = ? AND chapter_no < ?
             ORDER BY chapter_no ASC
@@ -143,7 +190,28 @@ def build_chapter_brief(
 
     selected_characters = _select_characters(list_characters(conn, book_id), match_blob)
     selected_lore = _select_lore(list_lore(conn, book_id), match_blob)
-    active_threads = [t for t in list_threads(conn, book_id) if t.get("status") in ("open", "escalated")]
+    raw_active_threads = [t for t in list_threads(conn, book_id) if t.get("status") in ("open", "escalated")]
+
+    def _thread_sort_key(t: dict[str, Any]) -> tuple[bool, int, int, int, int]:
+        title = (t.get("title") or "").strip()
+        desc = (t.get("description") or "").strip()
+        matched = bool((title and title in match_blob) or (title and len(title) >= 2 and title in desc))
+        # Prioritize threads mentioned in current chapter's outline/tail/recent summary.
+        title_hit = bool(title and title in match_blob)
+        if not title_hit and matched:
+            title_hit = any(
+                ch.get("name") and ch["name"] in desc
+                for ch in selected_characters
+                if ch.get("name") in match_blob
+            )
+        esc_rank = 0 if t.get("status") == "escalated" else 1
+        main_rank = 0 if t.get("kind") == "main_plot" else 1
+        gap = _thread_overdue_gap(t, current_no)
+        intro_no = int(t["introduced_chapter"]) if t.get("introduced_chapter") is not None else 9999
+        return (not title_hit, esc_rank, main_rank, -gap, intro_no)
+
+    active_threads = sorted(raw_active_threads, key=_thread_sort_key)
+    overdue_thread_count = sum(1 for t in active_threads if _thread_overdue_gap(t, current_no) >= 5)
 
     # Cross-chapter FTS recall strictly from chapters older than the immediate previous chapter.
     recalled_passages: list[dict[str, Any]] = []
@@ -192,20 +260,25 @@ def build_chapter_brief(
     if selected_lore:
         lore_blocks.append("### 相关世界观与设定\n" + "\n".join(_format_lore(item) for item in selected_lore))
     if active_threads:
-        lore_blocks.append("### 未完伏笔与主线\n" + "\n".join(_format_thread(t) for t in active_threads))
+        lore_blocks.append("### 未完伏笔与主线\n" + "\n".join(_format_thread(t, current_no) for t in active_threads))
     lore_section = "## 四、世界观与伏笔台账\n\n" + "\n\n".join(lore_blocks) if lore_blocks else ""
 
     # Layer 5: Story continuity (trimmable older summaries & recalled snippets + sacred prev tail)
+    unextracted_chapter_count = 0
     older_lines = []
     for c in older_chapters:
         tm = f"[{c['timeline_marker']}]" if c.get("timeline_marker") else ""
-        sm = (c.get("summary") or "（暂无摘要）").strip()
+        sm, is_fallback = _chapter_summary_text(c)
+        if is_fallback and ((c.get("content") or "").strip() or (c.get("outline") or "").strip()):
+            unextracted_chapter_count += 1
         older_lines.append(f"- 第{c['chapter_no']}章《{c['title'] or '未命名'}》{tm}：{sm}")
 
     recent_lines = []
     for c in recent_chapters:
         tm = f"（{c['timeline_marker']}）" if c.get("timeline_marker") else ""
-        sm = (c.get("summary") or "（暂无摘要）").strip()
+        sm, is_fallback = _chapter_summary_text(c)
+        if is_fallback and ((c.get("content") or "").strip() or (c.get("outline") or "").strip()):
+            unextracted_chapter_count += 1
         recent_lines.append(f"- **第{c['chapter_no']}章《{c['title'] or '未命名'}》**{tm}：{sm}")
 
     recall_lines = [
@@ -287,6 +360,8 @@ def build_chapter_brief(
             "recent_summary_count": len(recent_lines),
             "older_summary_count": len(older_lines),
             "recalled_passage_count": len(recall_lines),
+            "unextracted_chapter_count": unextracted_chapter_count,
+            "overdue_thread_count": overdue_thread_count,
             "has_previous_tail": bool(prev_tail),
             "previous_chapter_no": prev_chapter["chapter_no"] if prev_chapter else None,
         },

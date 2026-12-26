@@ -2,7 +2,7 @@
 
 简洁、以文学质量为先的**双模中文长篇小说写作台**。
 
-> 当前默认主分支 `main` 为彻底重构后的 **NovelOS v2** 架构；旧版 v1 已完整归档于 `archive/v1-legacy` 分支。
+> 当前默认主分支 `main` 为 **NovelOS v4.0.0**（基于 v2 双模极简架构持续打磨文学质量）；旧版 v1 已完整归档于 `archive/v1-legacy` 分支。
 
 v2 砍掉了 v1 臃肿的多阶段审批流与槽位式 JSON 提示词，重构为 12 张核心 SQLite 表 + 五层高信噪比简报 + 两条正交的使用模式：
 
@@ -29,7 +29,7 @@ cd apps\web; npm run build; cd ..\..
 
 ### 2. 外部 Agent 接入（零内置 LLM）
 
-#### 方式 A：原生 stdio MCP Server（21 个工具）
+#### 方式 A：原生 stdio MCP Server（22 个工具）
 
 在 Agent 客户端的 MCP 配置中添加：
 
@@ -60,6 +60,7 @@ cd apps\web; npm run build; cd ..\..
 
 ## 核心设计
 
+- **零 LLM 文风体检与审读一键改稿闭环**（`novelos/craft.py`）：实时检测 AI 套话（点击可跳转定位）、PPT 断行体节奏、对白占比、句式拐杖、细纲缺席角色与超期伏笔；毒舌主编审读后可勾选问题一键触发保底定向改稿（`mode="revise"`，自动快照原稿），并内置「编辑 / 试读」中文成书排版模式。
 - **选题工作台**（`novelos/trends.py`、`novelos/websearch.py`）：以「金手指 + 小说题材」结构化展示爆款雷达，支持男频 / 女频 / 综合分频联网刷新（可配 MiniMax / DeepSeek / Bocha / Tavily / Bing RSS）、换一批、双向衍生探索与 AI 混搭碰撞器，也支持外部 Agent 直接投喂选题。
 - **多厂商模型与悬浮快切**：支持在设置中维护多个厂商配置（OpenAI 兼容 / Anthropic），并通过网页右上角悬浮下拉菜单一键切换当前厂商、模型与思考强度。
 - **五层高信噪比简报**（`novelos/context.py`）：书本铁律 → 文风样文锚点 → 出场角色语气卡 → 关键词触发设定与未完伏笔 → 早期脉络 / 近期 5 章摘要 / 跨章 FTS 召回 / **上一章实文尾段（1,200 字，永不裁剪）**。

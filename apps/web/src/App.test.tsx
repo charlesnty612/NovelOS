@@ -92,6 +92,7 @@ describe('NovelOS v2 Workbench', () => {
   let lastRefreshBody: unknown = null;
   let lastExpandBody: unknown = null;
   let lastClearBody: unknown = null;
+  let lastDraftBody: unknown = null;
   let currentTrends: Array<Record<string, unknown>> = [];
   let currentProposals = [SAMPLE_PROPOSAL];
   let currentProfiles = [
@@ -135,6 +136,7 @@ describe('NovelOS v2 Workbench', () => {
     lastRefreshBody = null;
     lastExpandBody = null;
     lastClearBody = null;
+    lastDraftBody = null;
     currentTrends = [
       {
         id: 'trd_1',
@@ -189,7 +191,7 @@ describe('NovelOS v2 Workbench', () => {
       if (url === '/api/health' && method === 'GET') {
         return jsonResponse({
           status: 'ok',
-          version: '2.0.0',
+          version: '4.0.0',
           books: 1,
           model: 'MiniMax-M4',
           has_api_key: true,
@@ -404,6 +406,34 @@ describe('NovelOS v2 Workbench', () => {
         });
       }
       if (url === '/api/chapters/ch_1' && method === 'GET') return jsonResponse(SAMPLE_CHAPTER);
+      if (url === '/api/chapters/ch_1/craft' && method === 'GET') {
+        return jsonResponse({
+          status: 'ok',
+          word_count: 34,
+          target_words: 2800,
+          length_ratio: 0.01,
+          length_status: 'short',
+          craft_score: 76,
+          paragraph_count: 1,
+          avg_paragraph_chars: 34,
+          dialogue_ratio: 0,
+          short_narrative_ratio: 0,
+          max_consecutive_short_narrative: 0,
+          cliche_hits: [
+            {
+              phrase: '铜铃在梁下',
+              category: 'ai_cliche',
+              count: 1,
+              snippet: '铜铃在梁下晃了两下，一声也没响。',
+            },
+          ],
+          pattern_alerts: [],
+          characters_present: ['沈砚'],
+          missing_outline_characters: [],
+          overdue_threads: [],
+          alerts: ['检出 1 处常见 AI 套话/说明书表达，点击词条可直接定位修改'],
+        });
+      }
       if (url === '/api/chapters/ch_1' && method === 'PATCH') {
         const body = JSON.parse(String(init?.body || '{}'));
         return jsonResponse({
@@ -450,6 +480,7 @@ describe('NovelOS v2 Workbench', () => {
         return jsonResponse(currentProposals);
       }
       if (url === '/api/chapters/ch_1/draft?stream=true' && method === 'POST') {
+        lastDraftBody = JSON.parse(String(init?.body || '{}'));
         return sseResponse([
           { type: 'meta', model: 'MiniMax-M4' },
           { type: 'thinking', text: '先从门闩与冷雨入戏。' },
@@ -784,6 +815,34 @@ describe('NovelOS v2 Workbench', () => {
         '门闩撞上墙，铜铃在梁下猛晃两下，锈舌卡死，半点声息没漏。沈砚夹起镊子。',
       );
       expect(screen.getByRole('button', { name: '已采用 ✓' })).toBeDisabled();
+    });
+  });
+
+  it('shows craft diagnostics, triggers one-click revise, and toggles reader mode', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByTestId('book-card-book_1'));
+    await screen.findByTestId('prose-editor');
+
+    // Toggle reader mode (试读)
+    await user.click(screen.getByRole('button', { name: '试读' }));
+    expect(await screen.findByTestId('reader-article')).toHaveTextContent('表盖里的死人');
+    await user.click(screen.getByRole('button', { name: '编辑' }));
+    expect(await screen.findByTestId('prose-editor')).toBeInTheDocument();
+
+    // Instant zero-LLM craft card + cliché chip click locate
+    await user.click(screen.getByRole('button', { name: '审读' }));
+    expect(await screen.findByTestId('craft-report-card')).toHaveTextContent('体检 76 分');
+    await user.click(screen.getByRole('button', { name: /铜铃在梁下 ×1/ }));
+    expect(await screen.findByTestId('rewrite-bar')).toBeInTheDocument();
+
+    // Critique -> one-click revise dispatches mode='revise'
+    await user.click(screen.getByRole('button', { name: '主编毒舌审读' }));
+    const reviseBtn = await screen.findByRole('button', { name: /一键按选中意见改稿/ });
+    await user.click(reviseBtn);
+    await waitFor(() => {
+      expect(lastDraftBody).toMatchObject({ mode: 'revise' });
+      expect((lastDraftBody as { instruction?: string })?.instruction).toContain('收紧铜铃镜头');
     });
   });
 });

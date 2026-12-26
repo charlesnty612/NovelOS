@@ -17,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from . import __version__
 from .config import REPO_ROOT, SECRET_MASK, get_db_path, mask_profile, mask_settings
 from .context import build_chapter_brief
+from .craft import analyze_chapter_craft
 from .db import (
     activate_llm_profile,
     apply_memory_proposal,
@@ -791,6 +792,15 @@ def create_app(
         finally:
             conn.close()
 
+    @app.get("/api/chapters/{chapter_id}/craft")
+    def api_chapter_craft(chapter_id: str) -> dict[str, Any]:
+        conn = _conn()
+        try:
+            ch = get_chapter(conn, chapter_id)
+            return analyze_chapter_craft(conn, ch["book_id"], chapter_id)
+        finally:
+            conn.close()
+
     # ------------------------------------------------------------------
     # Memory Proposals & Direct Commit (Zero-LLM)
     # ------------------------------------------------------------------
@@ -862,11 +872,14 @@ def create_app(
     ) -> Response:
         raw = await req.body()
         body = json.loads(raw) if raw else {}
+        mode = str(body.get("mode") or "full") if isinstance(body, dict) else "full"
+        if mode not in ("full", "continue", "revise"):
+            return JSONResponse(status_code=400, content={"detail": f"Invalid draft mode: {mode}"})
         events = stream_draft_chapter(
             resolved_db,
             chapter_id,
             instruction=str(body.get("instruction") or ""),
-            mode=str(body.get("mode") or "full"),
+            mode=mode,
             target_words=int(body["target_words"]) if body.get("target_words") else None,
             client=make_client(resolved_db),
         )

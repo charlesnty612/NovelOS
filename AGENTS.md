@@ -3,7 +3,7 @@
 NovelOS v2 是极简重构的**双模中文长篇小说写作台**（取代臃肿的 v1 多阶段审批流）：
 
 1. **外部 Agent 纯工具模式（零内置 LLM / 零 API Key）**：外部 Agent（Claude Code / Antigravity / OpenClaw 等）用**自身模型**构思、起草、改稿和总结，仅通过 stdio MCP Server（`python -m novelos mcp`）、直连 CLI（`python -m novelos`）或 Agent Skill（`skills/novelos/SKILL.md`）读写 SQLite 工具库。
-2. **沉浸式网页写作台（Built-in Copilot）**：三栏 React + FastAPI 写作台与**选题工作台**，内置模型默认 **MiniMax (`MiniMax-M4`)**，支持多厂商配置与右上角悬浮快切、可配置联网搜索（MiniMax / DeepSeek / Bocha / Tavily / Bing RSS）、实时流式思考进度与取消、`tok/s` / `字/s` / `TTFT` 速度与 Token 用量统计、划词精修、毒舌审读与记忆同步。
+2. **沉浸式网页写作台（Built-in Copilot）**：三栏 React + FastAPI 写作台与**选题工作台**，内置模型默认 **MiniMax (`MiniMax-M4`)**，支持多厂商配置与右上角悬浮快切、可配置联网搜索（MiniMax / DeepSeek / Bocha / Tavily / Bing RSS）、实时流式思考进度与取消、`tok/s` / `字/s` / `TTFT` 速度与 Token 用量统计、零 LLM 文风体检（`craft.py`）、试读排版模式、划词精修、毒舌审读一键定向改稿（`mode="revise"`）与记忆同步。
 
 两套模式共用同一份 SQLite WAL 数据库：`data/novelos_v2.db`。
 
@@ -34,7 +34,7 @@ cd apps\web; npx tsc -b; npx vitest run; npm run build
 
 ## 目录速览
 
-- `novelos/`：`config.py` / `db.py` / `context.py` / `prompts.py` / `llm.py` / `writer.py` / `trends.py` / `websearch.py` / `export.py` / `api.py` / `cli.py` / `mcp_server.py`
+- `novelos/`：`config.py` / `db.py` / `context.py` / `craft.py` / `prompts.py` / `llm.py` / `writer.py` / `trends.py` / `websearch.py` / `export.py` / `api.py` / `cli.py` / `mcp_server.py`
 - `skills/novelos/`：`SKILL.md` + 零依赖 CLI 包装脚本 `scripts/novelos_cli.py`
 - `apps/web/`：React 18 + TypeScript + Vite 沉浸式三栏工作台
 - `tests/`：数据库/工具、五层简报、LLM/Copilot、API/CLI/MCP 测试

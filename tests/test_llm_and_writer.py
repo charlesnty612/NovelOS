@@ -20,6 +20,7 @@ from novelos.llm import LLMClient, ThinkStreamFilter, clamp_temperature, parse_j
 from novelos.writer import (
     brainstorm_book,
     critique_chapter,
+    plan_chapter,
     stream_critique_chapter,
     stream_draft_chapter,
     stream_extract_chapter_memory,
@@ -252,6 +253,66 @@ def test_critique_preserves_previous_tail_and_outline_under_long_history(tmp_pat
     prompt = fake.seen_messages[-1][1]["content"]
     assert "上一章神圣结尾锚点句绝不可被审读截断" in prompt
     assert "本章核心细纲锚点绝不可被审读截断" in prompt
+
+
+def test_revise_mode_and_outline_expand(tmp_path: Path) -> None:
+    import pytest
+
+    db_path = str(tmp_path / "revise.db")
+    init_db(db_path)
+    conn = get_conn(db_path)
+    try:
+        book = init_book_bundle(conn, {"title": "改稿闭环书", "target_chapter_words": 2600})["book"]
+        ch = create_chapter(
+            conn,
+            book["id"],
+            {"chapter_no": 1, "title": "夜锁", "outline": "门落锁后沈青梧仍在门外。"},
+        )
+    finally:
+        conn.close()
+
+    # Empty chapter rejects revise mode.
+    with pytest.raises(ValueError, match="正文为空"):
+        list(stream_draft_chapter(db_path, ch["id"], mode="revise", client=_FakeLLM("x")))
+
+    # Existing short outline triggers expansion directive in planner.
+    plan_mock = _FakeLLM(text="【时间与地点】雨夜巷口\n【开场切入】锁响\n【核心拉扯与节拍】1\n【爽点/转折兑现】2\n【章末钩子】3\n【出场角色与伏笔】4")
+    plan_res = plan_chapter(db_path, ch["id"], client=plan_mock)
+    assert "已有简略细纲" in plan_mock.seen_messages[-1][1]["content"]
+    assert "核心拉扯" in plan_res["chapter"]["outline"]
+
+    # Seed draft then revise with fixes -> snapshots previous draft and logs task='revise'.
+    conn = get_conn(db_path)
+    try:
+        save_chapter_content(conn, ch["id"], "门锁死后，她却从门缝挤了进来。", source="ai_draft")
+    finally:
+        conn.close()
+
+    rev_mock = _FakeLLM(text="门将合未合时，她侧身抵住门扇跟了进来，锁舌随后咔哒落位。")
+    evs = list(
+        stream_draft_chapter(
+            db_path,
+            ch["id"],
+            mode="revise",
+            instruction="- 修复门已锁死却挤门缝的矛盾",
+            client=rev_mock,
+        )
+    )
+    assert evs[-1]["type"] == "done"
+    assert "定向改稿" in rev_mock.seen_messages[-1][0]["content"]
+    assert "门锁死后，她却从门缝挤了进来。" in rev_mock.seen_messages[-1][1]["content"]
+    assert "修复门已锁死却挤门缝的矛盾" in rev_mock.seen_messages[-1][1]["content"]
+
+    conn = get_conn(db_path)
+    try:
+        versions = list_chapter_versions(conn, ch["id"])
+        assert any("门锁死后" in v["content"] for v in versions)
+        from novelos.db import get_book_usage_summary
+
+        us = get_book_usage_summary(conn, book["id"])
+        assert any(r["task"] == "revise" for r in us["recent"])
+    finally:
+        conn.close()
 
 
 def test_init_book_bundle_reuses_same_schema_without_llm(tmp_path: Path) -> None:

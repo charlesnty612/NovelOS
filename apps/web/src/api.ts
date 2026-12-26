@@ -247,12 +247,60 @@ export interface BriefResponse {
     recent_summary_count: number;
     older_summary_count: number;
     recalled_passage_count: number;
+    unextracted_chapter_count?: number;
+    overdue_thread_count?: number;
     has_previous_tail: boolean;
     previous_chapter_no: number | null;
   };
   selected_characters: string[];
   selected_lore: string[];
   active_threads: string[];
+}
+
+export interface CraftClicheHit {
+  phrase: string;
+  category: string;
+  count: number;
+  snippet: string;
+}
+
+export interface CraftPatternAlert {
+  label: string;
+  count: number;
+  per_1k: number;
+  tip: string;
+}
+
+export interface CraftOverdueThread {
+  id: string;
+  title: string;
+  kind: string;
+  status: string;
+  introduced_chapter: number;
+  chapters_open: number;
+}
+
+export interface CraftReport {
+  status: 'ok' | 'empty' | string;
+  book_id?: string;
+  chapter_id?: string;
+  chapter_no?: number;
+  word_count: number;
+  target_words: number;
+  length_ratio: number;
+  length_status: 'empty' | 'short' | 'ok' | 'long' | string;
+  craft_score: number;
+  paragraph_count: number;
+  avg_paragraph_chars: number;
+  dialogue_ratio: number;
+  short_narrative_ratio: number;
+  max_consecutive_short_narrative: number;
+  cliche_hits: CraftClicheHit[];
+  pattern_alerts: CraftPatternAlert[];
+  characters_present: string[];
+  missing_outline_characters: string[];
+  overdue_threads: CraftOverdueThread[];
+  alerts: string[];
 }
 
 export interface CritiqueAiFluffItem {
@@ -788,6 +836,8 @@ export const api = {
     requestJson<BriefResponse>(
       `/api/chapters/${chapterId}/brief?include_current_draft=${includeCurrentDraft}`,
     ),
+  getChapterCraft: (chapterId: string) =>
+    requestJson<CraftReport>(`/api/chapters/${chapterId}/craft`),
 
   listProposals: (chapterId: string) =>
     requestJson<MemoryProposal[]>(`/api/chapters/${chapterId}/memory/proposals`),
@@ -820,7 +870,7 @@ export const api = {
     ),
   streamDraft: (
     chapterId: string,
-    payload: { instruction?: string; mode: 'full' | 'continue'; target_words?: number },
+    payload: { instruction?: string; mode: 'full' | 'continue' | 'revise'; target_words?: number },
     onEvent: (ev: StreamEvent) => void,
     signal?: AbortSignal,
   ) => streamPost(`/api/chapters/${chapterId}/draft?stream=true`, payload, onEvent, signal),
@@ -899,6 +949,7 @@ export function taskLabel(task: string): string {
   if (task === 'plan_batch') return '批量规划';
   if (task === 'draft') return '起草全章';
   if (task === 'continue') return '无缝续写';
+  if (task === 'revise') return '定向改稿';
   if (task === 'critique') return '毒舌审读';
   if (task === 'memory_extract') return '提炼记忆';
   if (task === 'trend_mashup') return '选题碰撞';

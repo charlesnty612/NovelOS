@@ -10,6 +10,7 @@ from typing import Any
 
 from .config import DEFAULT_HOST, DEFAULT_PORT, get_db_path
 from .context import build_chapter_brief
+from .craft import analyze_chapter_craft
 from .db import (
     commit_memory,
     create_book,
@@ -213,6 +214,9 @@ def _build_parser() -> argparse.ArgumentParser:
     sch_res.add_argument("chapter_ref")
     sch_res.add_argument("version_id")
     sch_res.add_argument("--book-id")
+    sch_chk = chs.add_parser("check", help="Run zero-LLM literary craft diagnostic on a chapter")
+    sch_chk.add_argument("chapter_ref")
+    sch_chk.add_argument("--book-id")
 
     # memory
     sp_mem = sub.add_parser("memory", help="Commit structured post-chapter memory (zero-LLM)")
@@ -457,6 +461,9 @@ def main(argv: list[str] | None = None) -> int:
             elif args.action == "restore":
                 ch = get_chapter_by_ref(conn, args.chapter_ref, args.book_id)
                 out = restore_chapter_version(conn, ch["id"], args.version_id)
+            elif args.action == "check":
+                ch = get_chapter_by_ref(conn, args.chapter_ref, args.book_id)
+                out = analyze_chapter_craft(conn, ch["book_id"], ch["id"])
         elif args.cmd == "memory":
             ch = get_chapter_by_ref(conn, args.chapter_ref, args.book_id)
             mode = "propose" if args.propose else "direct"

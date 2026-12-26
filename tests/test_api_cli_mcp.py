@@ -223,12 +223,17 @@ def test_mcp_server_zero_llm_roundtrip(tmp_path: Path) -> None:
     found = json.loads(call(7, "search_book", {"book_id": bid, "query": "铜镜"})["content"][0]["text"])
     assert len(found["chapters"]) == 1
 
-    # Trend Studio MCP tools + get_chapter (zero-LLM, 21 tools total)
-    assert len(tools_resp["result"]["tools"]) == 21
-    assert {"list_trends", "upsert_trend", "delete_trend", "get_chapter"} <= tool_names
+    # Trend Studio MCP tools + get_chapter + analyze_chapter_craft (zero-LLM, 22 tools total)
+    assert len(tools_resp["result"]["tools"]) == 22
+    assert {"list_trends", "upsert_trend", "delete_trend", "get_chapter", "analyze_chapter_craft"} <= tool_names
     ch_full = json.loads(call(11, "get_chapter", {"chapter_ref": "1", "book_id": bid})["content"][0]["text"])
     assert ch_full["content"] == "电梯灯灭，铜镜反光。"
     assert ch_full["timeline_marker"] == "深夜·大厦"
+    craft_mcp = json.loads(
+        call(12, "analyze_chapter_craft", {"chapter_ref": "1", "book_id": bid})["content"][0]["text"]
+    )
+    assert craft_mcp["status"] == "ok"
+    assert "craft_score" in craft_mcp
     tr = json.loads(
         call(
             8,
@@ -733,3 +738,27 @@ def test_multi_provider_profiles_and_websearch_adapters(tmp_path: Path) -> None:
     assert res_f["fetched_count"] == 1
     assert res_f["signals"][0]["platform"] == "番茄女频"
     assert any("女频" in unquote(u) for u in seen_queries)
+
+    # 6. Zero-LLM craft API + CLI `chapter check` + draft mode validation.
+    with TestClient(create_app(db_path=db_path)) as client:
+        b = client.post("/api/books", json={"title": "体检API书", "target_chapter_words": 500}).json()
+        ch = client.post(f"/api/books/{b['id']}/chapters", json={"chapter_no": 1, "title": "试章"}).json()
+        client.patch(f"/api/chapters/{ch['id']}", json={"content": "空气仿佛凝固。他心中五味杂陈。"})
+        cr = client.get(f"/api/chapters/{ch['id']}/craft")
+        assert cr.status_code == 200
+        data = cr.json()
+        assert data["status"] == "ok"
+        assert len(data["cliche_hits"]) == 2
+        bad = client.post(f"/api/chapters/{ch['id']}/draft?stream=false", json={"mode": "bogus"})
+        assert bad.status_code == 400
+
+    cli_proc = subprocess.run(
+        [sys.executable, "-m", "novelos", "--db", db_path, "chapter", "check", "1", "--book-id", b["id"]],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    cli_craft = json.loads(cli_proc.stdout)
+    assert cli_craft["status"] == "ok"
+    assert len(cli_craft["cliche_hits"]) == 2

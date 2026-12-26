@@ -25,9 +25,9 @@ NovelOS v2 在 Agent 模式下是**零内置 LLM、零 API Key** 的本地工具
 }
 ```
 
-可用工具（全部直连 `data/novelos_v2.db`，零 LLM 调用）：
+可用工具（全部直连 `data/novelos_v2.db`，零 LLM 调用，共 22 个）：
 - 书与设定：`list_books`、`init_book`、`get_book_overview`、`update_book`、`upsert_character`、`upsert_lore`、`upsert_thread`
-- 章节与写作：`create_chapter`、`get_chapter`、`update_chapter_outline`、`get_chapter_brief`、`save_chapter_content`、`patch_chapter_content`
+- 章节与写作：`create_chapter`、`get_chapter`、`update_chapter_outline`、`get_chapter_brief`、`save_chapter_content`、`patch_chapter_content`、`analyze_chapter_craft`
 - 记忆与版本：`commit_chapter_memory`、`search_book`、`list_chapter_versions`、`restore_chapter_version`、`export_book`
 - 选题与风向：`list_trends`、`upsert_trend`、`delete_trend`（外部 Agent 联网调研到近期爆款题材后，可直接写入用户的「选题工作台」供网页端一键碰撞和开书）
 
@@ -50,6 +50,9 @@ python "$CLI" chapter write 1 --book-id <book_id> --content-file ch1.txt --title
 # 4. 局部精修（精确查找替换，自动留快照）
 python "$CLI" chapter patch 1 --book-id <book_id> --find-file old.txt --replace-file new.txt
 
+# 4.5 零 LLM 文风体检（AI 套话/PPT 断行/对白占比/超期伏笔/细纲缺席角色）
+python "$CLI" chapter check 1 --book-id <book_id>
+
 # 5. 回写结构化记忆（默认 direct 直接更新状态；加 --propose 存成待人工审核卡片）
 python "$CLI" memory commit 1 --book-id <book_id> --file mem1.json
 
@@ -62,7 +65,7 @@ python "$CLI" export <book_id> --format md --out novel.md
 
 1. **拉 brief**：调 `get_chapter_brief`（或 `chapter brief --raw`），完整读完铁律、文风样文、出场角色声音卡、相关设定、未完伏笔、前情摘要和**上一章实文尾段**。
 2. **写正文**：用你自己的模型按 brief 直接写纯小说正文（遵守下面的手艺要求）。
-3. **落稿**：调 `save_chapter_content`（或 `chapter write --content-file`），严禁把长正文直接塞进命令行参数里（Windows 有长度限制）。
+3. **落稿与体检**：调 `save_chapter_content`（或 `chapter write --content-file`），严禁把长正文直接塞进命令行参数里（Windows 有长度限制）；落稿后立刻跑一次 `analyze_chapter_craft`（或 `chapter check`），修掉检出的 AI 套话、PPT 断行体或漏写的细纲角色。
 4. **回写记忆**：写完立刻提炼本章客观发生的事实变化，调 `commit_chapter_memory`：
    ```json
    {

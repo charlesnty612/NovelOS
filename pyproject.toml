@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "novelos"
-version = "2.0.0"
-description = "NovelOS v2 - AI novel writing workbench & zero-LLM agent toolkit"
+version = "4.0.0"
+description = "NovelOS v4 - AI novel writing workbench & zero-LLM agent toolkit"
 requires-python = ">=3.11"
 classifiers = [
     "License :: OSI Approved :: GNU Affero General Public License v3",

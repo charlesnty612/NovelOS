@@ -19,11 +19,12 @@ interface EditorPaneProps {
   chapter: Chapter | null;
   targetWords?: number;
   draftStreaming: boolean;
-  draftStreamMode: 'full' | 'continue';
+  draftStreamMode: 'full' | 'continue' | 'revise';
   draftStreamText: string;
   hasPrevChapter?: boolean;
   hasNextChapter?: boolean;
   onNavigateChapter?: (dir: 'prev' | 'next') => void;
+  onCreateNextChapter?: () => void;
   onOpenMemoryTab?: () => void;
   pendingLocateQuote?: string | null;
   onPendingLocateHandled?: () => void;
@@ -99,6 +100,7 @@ export function EditorPane({
   hasPrevChapter = false,
   hasNextChapter = false,
   onNavigateChapter,
+  onCreateNextChapter,
   onOpenMemoryTab,
   pendingLocateQuote,
   onPendingLocateHandled,
@@ -118,6 +120,7 @@ export function EditorPane({
   const [status, setStatus] = useState('outline');
   const [saveState, setSaveState] = useState<'saved' | 'dirty' | 'saving'>('saved');
   const [showOutline, setShowOutline] = useState(true);
+  const [viewMode, setViewMode] = useState<'edit' | 'read'>('edit');
   const [fontSize, setFontSize] = useState<number>(() => {
     try {
       return localStorage.getItem('novelos_editor_font_size') === '18' ? 18 : 16;
@@ -549,6 +552,23 @@ export function EditorPane({
             <option value="done">定稿</option>
           </select>
           <span className="mono">{formatTokens(wordCount)}/{formatTokens(goalWords)} 字</span>
+          <div className="segmented-inline" role="tablist" aria-label="视图模式">
+            <button
+              type="button"
+              className={`btn btn-xs${viewMode === 'edit' ? ' btn-primary' : ' btn-ghost'}`}
+              onClick={() => setViewMode('edit')}
+            >
+              编辑
+            </button>
+            <button
+              type="button"
+              className={`btn btn-xs${viewMode === 'read' ? ' btn-primary' : ' btn-ghost'}`}
+              onClick={() => setViewMode('read')}
+              disabled={draftStreaming}
+            >
+              试读
+            </button>
+          </div>
           <div className="btn-group-inline" style={{ display: 'inline-flex', gap: 2 }}>
             <button
               type="button"
@@ -638,131 +658,183 @@ export function EditorPane({
 
       <div className="editor-scroll">
         <div className="editor-column">
-          <div className="outline-box">
-            <div className="outline-toggle" onClick={() => setShowOutline((v) => !v)}>
-              <strong style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
-                {showOutline ? '▾' : '▸'} 本章细纲
-              </strong>
-              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }} onClick={(e) => e.stopPropagation()}>
-                <input
-                  className="input"
-                  style={{ width: 210, padding: '3px 8px', fontSize: 12 }}
-                  placeholder="细纲方向（可选，如：先埋伏笔）"
-                  value={outlineDirection}
-                  onChange={(e) => setOutlineDirection(e.target.value)}
-                  disabled={planning || draftStreaming}
-                />
-                <button
-                  type="button"
-                  className="btn btn-xs btn-primary"
-                  disabled={planning || draftStreaming}
-                  onClick={() => void handlePlanChapter()}
-                >
-                  {planning ? '生成中…' : '✦ AI 生成细纲'}
-                </button>
-              </div>
-            </div>
-            {(planning || planMetrics) && (
-              <div style={{ marginTop: 8 }}>
-                <MetricsBar
-                  streaming={planning}
-                  phase={planPhase}
-                  stageText={planStageText}
-                  elapsedMs={planElapsed}
-                  thinkingChars={planThinkChars}
-                  thinkingPreview={planThinkPreview}
-                  outputChars={planOutputChars}
-                  metrics={planMetrics}
-                  compact
-                  onCancel={() => planAbortRef.current?.abort()}
-                />
-              </div>
-            )}
-            {showOutline && (
-              <textarea
-                className="textarea"
-                style={{ marginTop: 8, background: 'var(--bg-panel)' }}
-                rows={4}
-                placeholder="写下本章冲突、转折与章末钩子，或点右上角让 AI 生成 6 板块细纲…"
-                value={outline}
-                onChange={(e) => {
-                  setOutline(e.target.value);
-                  scheduleSave();
-                }}
-              />
-            )}
-          </div>
-
-          {draftStreaming ? (
-            <>
-              <div className="prose-streaming-banner">
-                <span>
-                  <span className="pulse-dot" style={{ marginRight: 6 }} />
-                  {draftStreamMode === 'continue' ? 'AI 正在无缝续写下文…' : 'AI 正在流式起草本章…'}
-                </span>
-                <span className="mono">{countWordsClient(draftStreamText)} 字</span>
-              </div>
-              {draftStreamMode === 'continue' && content.trim() && (
-                <div className="prose-streaming-preview" style={{ opacity: 0.72, paddingBottom: 0 }}>
-                  {content}
+          {viewMode === 'read' && !draftStreaming ? (
+            <article className="reader-article" style={{ fontSize }} data-testid="reader-article">
+              <header className="reader-head">
+                <div className="reader-chapter-no">第 {chapter.chapter_no} 章</div>
+                <h1 className="reader-title">{title || '待起名'}</h1>
+                {timeline && <div className="reader-timeline">{timeline}</div>}
+              </header>
+              {content.trim() ? (
+                <div className="reader-body">
+                  {content
+                    .split(/\n+/)
+                    .map((p) => p.trim())
+                    .filter(Boolean)
+                    .map((p, idx) => (
+                      <p key={idx}>{p}</p>
+                    ))}
                 </div>
+              ) : (
+                <p className="muted" style={{ textAlign: 'center', marginTop: 40 }}>
+                  本章尚无正文，切回「编辑」开始落笔。
+                </p>
               )}
-              <div className="prose-streaming-preview" data-testid="draft-stream-preview">
-                {draftStreamText || '正在等待首个正文字符（右侧可查看思考进度）…'}
-              </div>
-            </>
+            </article>
           ) : (
-            <textarea
-              ref={textareaRef}
-              className="prose-textarea"
-              style={{ fontSize }}
-              data-testid="prose-editor"
-              placeholder="从这里落笔。选中任意 8 字以上段落可呼出 AI 划词精修工具条…"
-              value={content}
-              onChange={(e) => {
-                setContent(e.target.value);
-                scheduleSave();
-              }}
-              onSelect={handleSelectText}
-              onMouseUp={handleSelectText}
-            />
+            <>
+              <div className="outline-box">
+                <div className="outline-toggle" onClick={() => setShowOutline((v) => !v)}>
+                  <strong style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
+                    {showOutline ? '▾' : '▸'} 本章细纲
+                  </strong>
+                  <div style={{ display: 'flex', gap: 6, alignItems: 'center' }} onClick={(e) => e.stopPropagation()}>
+                    <input
+                      className="input"
+                      style={{ width: 210, padding: '3px 8px', fontSize: 12 }}
+                      placeholder="细纲方向（可选，如：先埋伏笔）"
+                      value={outlineDirection}
+                      onChange={(e) => setOutlineDirection(e.target.value)}
+                      disabled={planning || draftStreaming}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-xs btn-primary"
+                      disabled={planning || draftStreaming}
+                      onClick={() => void handlePlanChapter()}
+                    >
+                      {planning
+                        ? '生成中…'
+                        : outline.trim().length > 0 && outline.trim().length < 220
+                          ? '✦ 扩写 6 板块细纲'
+                          : '✦ AI 生成细纲'}
+                    </button>
+                  </div>
+                </div>
+                {(planning || planMetrics) && (
+                  <div style={{ marginTop: 8 }}>
+                    <MetricsBar
+                      streaming={planning}
+                      phase={planPhase}
+                      stageText={planStageText}
+                      elapsedMs={planElapsed}
+                      thinkingChars={planThinkChars}
+                      thinkingPreview={planThinkPreview}
+                      outputChars={planOutputChars}
+                      metrics={planMetrics}
+                      compact
+                      onCancel={() => planAbortRef.current?.abort()}
+                    />
+                  </div>
+                )}
+                {showOutline && (
+                  <textarea
+                    className="textarea"
+                    style={{ marginTop: 8, background: 'var(--bg-panel)' }}
+                    rows={4}
+                    placeholder="写下本章冲突、转折与章末钩子，或点右上角让 AI 生成 6 板块细纲…"
+                    value={outline}
+                    onChange={(e) => {
+                      setOutline(e.target.value);
+                      scheduleSave();
+                    }}
+                  />
+                )}
+              </div>
+
+              {draftStreaming ? (
+                <>
+                  <div className="prose-streaming-banner">
+                    <span>
+                      <span className="pulse-dot" style={{ marginRight: 6 }} />
+                      {draftStreamMode === 'continue'
+                        ? 'AI 正在无缝续写下文…'
+                        : draftStreamMode === 'revise'
+                          ? 'AI 正在按意见定向精修本章…'
+                          : 'AI 正在流式起草本章…'}
+                    </span>
+                    <span className="mono">{countWordsClient(draftStreamText)} 字</span>
+                  </div>
+                  {draftStreamMode === 'continue' && content.trim() && (
+                    <div className="prose-streaming-preview" style={{ opacity: 0.72, paddingBottom: 0 }}>
+                      {content}
+                    </div>
+                  )}
+                  <div className="prose-streaming-preview" data-testid="draft-stream-preview">
+                    {draftStreamText || '正在等待首个正文字符（右侧可查看思考进度）…'}
+                  </div>
+                </>
+              ) : (
+                <textarea
+                  ref={textareaRef}
+                  className="prose-textarea"
+                  style={{ fontSize }}
+                  data-testid="prose-editor"
+                  placeholder="从这里落笔。选中任意 8 字以上段落可呼出 AI 划词精修工具条…"
+                  value={content}
+                  onChange={(e) => {
+                    setContent(e.target.value);
+                    scheduleSave();
+                  }}
+                  onSelect={handleSelectText}
+                  onMouseUp={handleSelectText}
+                />
+              )}
+            </>
           )}
 
-          {!draftStreaming && (hasPrevChapter || hasNextChapter || (wordCount >= 200 && !chapter.summary.trim())) && (
-            <div className="editor-footer-nav">
-              <div style={{ display: 'flex', gap: 6 }}>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  disabled={!hasPrevChapter}
-                  onClick={() => onNavigateChapter?.('prev')}
-                >
-                  ← 上一章
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  disabled={!hasNextChapter}
-                  onClick={() => onNavigateChapter?.('next')}
-                >
-                  下一章 →
-                </button>
+          {!draftStreaming &&
+            (hasPrevChapter ||
+              hasNextChapter ||
+              Boolean(onCreateNextChapter) ||
+              (wordCount >= 200 && !chapter.summary.trim())) && (
+              <div className="editor-footer-nav">
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={!hasPrevChapter}
+                    onClick={() => onNavigateChapter?.('prev')}
+                  >
+                    ← 上一章
+                  </button>
+                  {hasNextChapter ? (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => onNavigateChapter?.('next')}
+                    >
+                      下一章 →
+                    </button>
+                  ) : onCreateNextChapter ? (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      onClick={onCreateNextChapter}
+                    >
+                      + 新建下一章 →
+                    </button>
+                  ) : (
+                    <button type="button" className="btn btn-sm" disabled>
+                      下一章 →
+                    </button>
+                  )}
+                </div>
+                {wordCount >= 200 && !chapter.summary.trim() && onOpenMemoryTab && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    onClick={onOpenMemoryTab}
+                  >
+                    ✦ 本章尚未同步记忆 → 去提炼记忆
+                  </button>
+                )}
               </div>
-              {wordCount >= 200 && !chapter.summary.trim() && onOpenMemoryTab && (
-                <button
-                  type="button"
-                  className="btn btn-sm btn-primary"
-                  onClick={onOpenMemoryTab}
-                >
-                  ✦ 本章尚未同步记忆 → 去提炼记忆
-                </button>
-              )}
-            </div>
-          )}
+            )}
         </div>
       </div>
 
-      {selRange && !draftStreaming && (
+      {selRange && !draftStreaming && viewMode === 'edit' && (
         <div className="rewrite-bar" data-testid="rewrite-bar">
           <div className="rewrite-presets">
             <span className="pill pill-accent">已选 {selRange.text.length} 字</span>

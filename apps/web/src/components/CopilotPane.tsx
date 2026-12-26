@@ -3,6 +3,7 @@ import {
   BriefResponse,
   CallMetrics,
   Chapter,
+  CraftReport,
   CritiqueResult,
   MemoryProposal,
   MemorySelection,
@@ -29,7 +30,7 @@ interface CopilotPaneProps {
   draftOutputChars: number;
   draftMetrics: CallMetrics | null;
   onStartDraft: (opts: {
-    mode: 'full' | 'continue';
+    mode: 'full' | 'continue' | 'revise';
     instruction: string;
     targetWords: number;
   }) => void;
@@ -110,11 +111,15 @@ export function CopilotPane({
   };
 
   // Draft controls
-  const [mode, setMode] = useState<'full' | 'continue'>('full');
+  const [mode, setMode] = useState<'full' | 'continue' | 'revise'>('full');
   const [targetWords, setTargetWords] = useState(defaultTargetWords || 2800);
   const [instruction, setInstruction] = useState('');
   const [brief, setBrief] = useState<BriefResponse | null>(null);
   const [showBrief, setShowBrief] = useState(false);
+
+  // Instant zero-LLM Craft check state
+  const [craft, setCraft] = useState<CraftReport | null>(null);
+  const [craftLoading, setCraftLoading] = useState(false);
 
   // Critique state (streaming + cancellable)
   const [critiqueFocus, setCritiqueFocus] = useState('');
@@ -128,6 +133,8 @@ export function CopilotPane({
   const [critiqueMetrics, setCritiqueMetrics] = useState<CallMetrics | null>(null);
   const [critique, setCritique] = useState<CritiqueResult | null>(null);
   const [appliedFixIndices, setAppliedFixIndices] = useState<number[]>([]);
+  const [selectedIssues, setSelectedIssues] = useState<Record<number, boolean>>({});
+  const [selectedTopFixes, setSelectedTopFixes] = useState<Record<number, boolean>>({});
   const critiqueAbortRef = useRef<AbortController | null>(null);
 
   // Memory state (streaming + cancellable)
@@ -151,7 +158,30 @@ export function CopilotPane({
     setCritique(null);
     setCritiqueMetrics(null);
     setAppliedFixIndices([]);
+    setSelectedIssues({});
+    setSelectedTopFixes({});
   }, [chapter?.id]);
+
+  const loadCraft = async (chapterId: string) => {
+    setCraftLoading(true);
+    try {
+      const report = await api.getChapterCraft(chapterId);
+      setCraft(report);
+    } catch {
+      // Quiet fallback so editing isn't disrupted.
+    } finally {
+      setCraftLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!chapter || (chapter.content || '').trim().length < 20) {
+      setCraft(null);
+      return;
+    }
+    if (tab !== 'critique') return;
+    void loadCraft(chapter.id);
+  }, [chapter?.id, chapter?.updated_at, tab]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     setSelMap((prev) => {
@@ -223,6 +253,14 @@ export function CopilotPane({
         },
       });
       setCritique(res.critique);
+      setSelectedIssues(
+        Object.fromEntries(
+          (res.critique.character_and_continuity?.issues || []).map((_, i) => [i, true]),
+        ),
+      );
+      setSelectedTopFixes(
+        Object.fromEntries((res.critique.top_3_fixes || []).map((_, i) => [i, true])),
+      );
       if (res.metrics) setCritiqueMetrics(res.metrics);
       await onUsageRefresh();
     } catch (err) {
@@ -307,6 +345,18 @@ export function CopilotPane({
   const pendingProposals = proposals.filter((p) => p.status === 'pending');
   const otherProposals = proposals.filter((p) => p.status !== 'pending');
 
+  const compileSelectedCritiqueFixes = () => {
+    if (!critique) return '';
+    const lines: string[] = [];
+    (critique.top_3_fixes || []).forEach((fix, i) => {
+      if (selectedTopFixes[i]) lines.push(`- ${fix}`);
+    });
+    (critique.character_and_continuity?.issues || []).forEach((issue, i) => {
+      if (selectedIssues[i]) lines.push(`- [逻辑/人设] ${issue}`);
+    });
+    return lines.join('\n');
+  };
+
   return (
     <aside className="pane-right">
       <div className="tabs-bar">
@@ -349,11 +399,14 @@ export function CopilotPane({
                 <select
                   className="select"
                   value={mode}
-                  onChange={(e) => setMode(e.target.value as 'full' | 'continue')}
+                  onChange={(e) => setMode(e.target.value as 'full' | 'continue' | 'revise')}
                   disabled={draftStreaming}
                 >
                   <option value="full">起草全章</option>
                   <option value="continue">无缝续写</option>
+                  <option value="revise" disabled={!(chapter.content || '').trim()}>
+                    定向改稿（保底精修）
+                  </option>
                 </select>
               </div>
               <div className="field">
@@ -413,6 +466,12 @@ export function CopilotPane({
               </div>
             )}
 
+            {mode === 'revise' && (
+              <div className="draft-info-banner">
+                保底精修：保留好开场与强钩子，只按下方修改意见定点修补逻辑、节奏与 AI 味，原稿会自动留快照。
+              </div>
+            )}
+
             <div style={{ display: 'flex', gap: 6 }}>
               {draftStreaming ? (
                 <button
@@ -436,7 +495,11 @@ export function CopilotPane({
                     })
                   }
                 >
-                  {mode === 'continue' ? '继续往下写' : '开始起草'}
+                  {mode === 'continue'
+                    ? '继续往下写'
+                    : mode === 'revise'
+                      ? '开始定向改稿'
+                      : '开始起草'}
                 </button>
               )}
               <button type="button" className="btn" onClick={handleOpenBrief}>
@@ -461,6 +524,100 @@ export function CopilotPane({
           </>
         ) : tab === 'critique' ? (
           <>
+            {chapter && (chapter.content || '').trim().length >= 20 && (
+              <div className="craft-card" data-testid="craft-report-card">
+                <div className="item-card-head">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <strong style={{ fontSize: 12 }}>零 LLM 文风体检</strong>
+                    {craft && (
+                      <span
+                        className={`pill craft-score-pill ${
+                          craft.craft_score >= 85
+                            ? 'pill-ok'
+                            : craft.craft_score >= 68
+                              ? 'pill-warn'
+                              : 'pill-danger'
+                        }`}
+                      >
+                        体检 {craft.craft_score} 分
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-xs btn-ghost"
+                    disabled={craftLoading}
+                    onClick={() => void loadCraft(chapter.id)}
+                  >
+                    {craftLoading ? '检测中…' : '重检'}
+                  </button>
+                </div>
+
+                {craft && (
+                  <>
+                    <div className="craft-pills">
+                      <span
+                        className={`pill ${
+                          craft.length_status === 'ok' ? 'pill-ok' : 'pill-warn'
+                        }`}
+                      >
+                        篇幅 {Math.round(craft.length_ratio * 100)}%
+                      </span>
+                      <span className="pill">
+                        对白 {Math.round(craft.dialogue_ratio * 100)}%
+                      </span>
+                      <span
+                        className={`pill ${
+                          craft.short_narrative_ratio > 0.58 ? 'pill-warn' : ''
+                        }`}
+                      >
+                        短段 {Math.round(craft.short_narrative_ratio * 100)}%
+                      </span>
+                      <span className="pill">均段 {craft.avg_paragraph_chars} 字</span>
+                    </div>
+
+                    {craft.cliche_hits.length > 0 && (
+                      <div className="craft-hits">
+                        {craft.cliche_hits.map((hit) => (
+                          <button
+                            key={hit.phrase}
+                            type="button"
+                            className="craft-hit-chip"
+                            title={`点击定位：${hit.snippet}`}
+                            onClick={() => onLocateQuote?.(hit.snippet)}
+                          >
+                            {hit.phrase} ×{hit.count}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {craft.alerts.length > 0 ? (
+                      <ul className="craft-alerts">
+                        {craft.alerts.map((a, idx) => (
+                          <li key={idx}>{a}</li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <div style={{ fontSize: 12, color: 'var(--ok)' }}>
+                        节奏、对白与洁净度良好，未发现常见 AI 套话。
+                      </div>
+                    )}
+
+                    {craft.overdue_threads.length > 0 && (
+                      <div className="craft-overdue">
+                        {craft.overdue_threads.slice(0, 3).map((t) => (
+                          <span key={t.id} className="pill pill-warn">
+                            超期伏笔：{t.title}（{t.chapters_open} 章未收）
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+
             <div className="field">
               <label>审读重点（可选）</label>
               <input
@@ -568,11 +725,20 @@ export function CopilotPane({
                   {(critique.character_and_continuity?.issues || []).length === 0 ? (
                     <div className="muted" style={{ fontSize: 12 }}>未发现明显设定漏洞</div>
                   ) : (
-                    <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12 }}>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
                       {(critique.character_and_continuity?.issues || []).map((x, i) => (
-                        <li key={i}>{x}</li>
+                        <label key={i} className="critique-check-item">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(selectedIssues[i])}
+                            onChange={(e) =>
+                              setSelectedIssues((prev) => ({ ...prev, [i]: e.target.checked }))
+                            }
+                          />
+                          <span>{x}</span>
+                        </label>
                       ))}
-                    </ul>
+                    </div>
                   )}
                   {(critique.character_and_continuity?.highlights || []).length > 0 && (
                     <div style={{ marginTop: 4 }}>
@@ -589,11 +755,61 @@ export function CopilotPane({
                 {(critique.top_3_fixes || []).length > 0 && (
                   <div className="critique-card">
                     <strong style={{ fontSize: 12, color: 'var(--accent)' }}>最该立刻改的 3 条</strong>
-                    <ol style={{ margin: 0, paddingLeft: 18, fontSize: 12 }}>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 12 }}>
                       {(critique.top_3_fixes || []).map((x, i) => (
-                        <li key={i}>{x}</li>
+                        <label key={i} className="critique-check-item">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(selectedTopFixes[i])}
+                            onChange={(e) =>
+                              setSelectedTopFixes((prev) => ({ ...prev, [i]: e.target.checked }))
+                            }
+                          />
+                          <span>{x}</span>
+                        </label>
                       ))}
-                    </ol>
+                    </div>
+                    <div style={{ display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="btn btn-xs btn-primary"
+                        disabled={draftStreaming || !compileSelectedCritiqueFixes()}
+                        onClick={() => {
+                          const compiled = compileSelectedCritiqueFixes();
+                          if (!compiled) {
+                            onNotify('请先勾选至少一条修改意见', true);
+                            return;
+                          }
+                          setMode('revise');
+                          setInstruction(compiled);
+                          setTab('write');
+                          onStartDraft({
+                            mode: 'revise',
+                            instruction: compiled,
+                            targetWords,
+                          });
+                        }}
+                      >
+                        ✦ 一键按选中意见改稿
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-xs"
+                        disabled={!compileSelectedCritiqueFixes()}
+                        onClick={() => {
+                          const compiled = compileSelectedCritiqueFixes();
+                          if (!compiled) {
+                            onNotify('请先勾选至少一条修改意见', true);
+                            return;
+                          }
+                          setMode('revise');
+                          setInstruction(compiled);
+                          setTab('write');
+                        }}
+                      >
+                        带入改稿栏微调
+                      </button>
+                    </div>
                   </div>
                 )}
               </>
