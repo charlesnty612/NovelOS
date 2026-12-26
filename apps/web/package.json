@@ -1,12 +1,11 @@
 {
   "name": "@novelos/web",
   "private": true,
-  "version": "3.10.1",
+  "version": "2.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "gen:types": "cd ../.. && python scripts/export_openapi.py && python scripts/gen_frontend_types.py",
     "test": "vitest run",
     "preview": "vite preview"
   },

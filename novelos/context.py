@@ -1,0 +1,297 @@
+"""Zero-LLM 5-layer high-signal context brief assembler for both Web AI & External Agents."""
+
+from __future__ import annotations
+
+import sqlite3
+from typing import Any
+
+from .db import (
+    _search_fts_chapters,
+    get_book,
+    get_chapter,
+    list_characters,
+    list_lore,
+    list_threads,
+)
+from .prompts import WRITER_CRAFT_GUIDE
+
+PREVIOUS_TAIL_CHARS = 1200
+MAX_BRIEF_CHARS = 24000
+RECENT_SUMMARY_WINDOW = 5
+
+
+def _tail_excerpt(text: str, max_chars: int = PREVIOUS_TAIL_CHARS) -> str:
+    cleaned = (text or "").strip()
+    if len(cleaned) <= max_chars:
+        return cleaned
+    window = cleaned[-max_chars:]
+    para_break = window.find("\n\n")
+    if 0 < para_break < len(window) // 2:
+        return window[para_break + 2 :].strip()
+    nl = window.find("\n")
+    if 0 < nl < len(window) // 3:
+        return window[nl + 1 :].strip()
+    return window.strip()
+
+
+def _select_characters(
+    characters: list[dict[str, Any]],
+    match_blob: str,
+) -> list[dict[str, Any]]:
+    selected: list[dict[str, Any]] = []
+    for ch in characters:
+        name = (ch.get("name") or "").strip()
+        if ch.get("always_include") or (name and name in match_blob):
+            selected.append(ch)
+    if not selected:
+        selected = characters[:6]
+    return selected
+
+
+def _select_lore(
+    lore_entries: list[dict[str, Any]],
+    match_blob: str,
+) -> list[dict[str, Any]]:
+    selected: list[dict[str, Any]] = []
+    for entry in lore_entries:
+        if entry.get("always_include"):
+            selected.append(entry)
+            continue
+        title = (entry.get("title") or "").strip()
+        kw_raw = entry.get("keywords") or ""
+        keywords = [k.strip() for k in kw_raw.replace("，", ",").split(",") if k.strip()]
+        if (title and title in match_blob) or any(k in match_blob for k in keywords):
+            selected.append(entry)
+    return selected[:10]
+
+
+def _format_character(ch: dict[str, Any]) -> str:
+    lines = [f"### {ch['name']}（{ch.get('role') or '配角'}）"]
+    mapping = (
+        ("设定与动机", ch.get("profile")),
+        ("说话语气与台词风格", ch.get("voice")),
+        ("秘密与弱点", ch.get("secrets")),
+        ("关系张力", ch.get("relationships")),
+        ("当前状态", ch.get("current_state")),
+    )
+    for label, val in mapping:
+        v = str(val or "").strip()
+        if v:
+            lines.append(f"- **{label}**：{v}")
+    return "\n".join(lines)
+
+
+def _format_lore(entry: dict[str, Any]) -> str:
+    cat = entry.get("category") or "world_rule"
+    return f"- **[{cat}] {entry['title']}**：{(entry.get('content') or '').strip()}"
+
+
+def _format_thread(thread: dict[str, Any]) -> str:
+    intro = f"第{thread['introduced_chapter']}章" if thread.get("introduced_chapter") else "早期"
+    desc = thread.get("description") or ""
+    parts = [f"- **[{thread['kind']}/{thread['status']}] {thread['title']}**（埋于{intro}）：{desc}"]
+    if (thread.get("payoff_plan") or "").strip():
+        parts.append(f"  - 回收方向：{thread['payoff_plan'].strip()}")
+    return "\n".join(parts)
+
+
+def build_chapter_brief(
+    conn: sqlite3.Connection,
+    book_id: str,
+    chapter_id: str,
+    *,
+    include_current_draft: bool = False,
+    include_craft_guide: bool = False,
+    max_chars: int = MAX_BRIEF_CHARS,
+) -> dict[str, Any]:
+    """Assemble a clean, high-signal 5-layer Markdown brief for writing or planning a chapter."""
+    book = get_book(conn, book_id)
+    chapter = get_chapter(conn, chapter_id)
+    if chapter["book_id"] != book_id:
+        raise ValueError("chapter does not belong to book")
+    current_no = int(chapter["chapter_no"])
+
+    all_chapters = [
+        dict(r)
+        for r in conn.execute(
+            """
+            SELECT id, chapter_no, title, summary, timeline_marker, content, word_count, status
+            FROM chapters
+            WHERE book_id = ? AND chapter_no < ?
+            ORDER BY chapter_no ASC
+            """,
+            (book_id, current_no),
+        ).fetchall()
+    ]
+    prev_chapter = all_chapters[-1] if all_chapters and all_chapters[-1]["chapter_no"] == current_no - 1 else (
+        all_chapters[-1] if all_chapters else None
+    )
+    prev_tail = _tail_excerpt(prev_chapter["content"] if prev_chapter else "", PREVIOUS_TAIL_CHARS)
+
+    recent_chapters = all_chapters[-RECENT_SUMMARY_WINDOW:]
+    older_chapters = all_chapters[:-RECENT_SUMMARY_WINDOW] if len(all_chapters) > RECENT_SUMMARY_WINDOW else []
+
+    recent_summary_blob = "\n".join(f"{c['title']} {c['summary']}" for c in recent_chapters[-2:])
+    match_blob = "\n".join(
+        [
+            chapter.get("title") or "",
+            chapter.get("outline") or "",
+            prev_tail,
+            recent_summary_blob,
+        ]
+    )
+
+    selected_characters = _select_characters(list_characters(conn, book_id), match_blob)
+    selected_lore = _select_lore(list_lore(conn, book_id), match_blob)
+    active_threads = [t for t in list_threads(conn, book_id) if t.get("status") in ("open", "escalated")]
+
+    # Cross-chapter FTS recall strictly from chapters older than the immediate previous chapter.
+    recalled_passages: list[dict[str, Any]] = []
+    recall_query = (chapter.get("outline") or chapter.get("title") or "").strip()
+    if recall_query and prev_chapter is not None and current_no > 2:
+        recalled_passages = _search_fts_chapters(
+            conn,
+            book_id,
+            recall_query,
+            max_chapter_no=int(prev_chapter["chapter_no"]),
+            limit=3,
+        )
+
+    # Layer 1: Book bible & hard rules
+    bible_lines = [
+        "## 一、书本定位与硬铁律",
+        f"- **书名**：《{book['title']}》",
+    ]
+    if book.get("genre"):
+        bible_lines.append(f"- **题材**：{book['genre']}")
+    if book.get("pov"):
+        bible_lines.append(f"- **默认视角**：{book['pov']}")
+    bible_lines.append(f"- **目标章字数**：约 {book.get('target_chapter_words') or 2800} 字")
+    if book.get("premise"):
+        bible_lines.append(f"- **核心卖点**：{book['premise'].strip()}")
+    if book.get("writing_rules"):
+        bible_lines.append(f"\n**写作铁律**：\n{book['writing_rules'].strip()}")
+
+    # Optional Layer 2: Style sample
+    style_section = ""
+    if (book.get("style_sample") or "").strip():
+        style_section = (
+            "## 二、文风参考锚点（只对齐语感、叙事距离与节奏，严禁抄情节）\n\n"
+            + book["style_sample"].strip()
+        )
+
+    # Layer 3: Characters
+    char_section = ""
+    if selected_characters:
+        char_section = "## 三、本章出场与核心角色\n\n" + "\n\n".join(
+            _format_character(c) for c in selected_characters
+        )
+
+    # Layer 4: Lore & open threads
+    lore_blocks: list[str] = []
+    if selected_lore:
+        lore_blocks.append("### 相关世界观与设定\n" + "\n".join(_format_lore(item) for item in selected_lore))
+    if active_threads:
+        lore_blocks.append("### 未完伏笔与主线\n" + "\n".join(_format_thread(t) for t in active_threads))
+    lore_section = "## 四、世界观与伏笔台账\n\n" + "\n\n".join(lore_blocks) if lore_blocks else ""
+
+    # Layer 5: Story continuity (trimmable older summaries & recalled snippets + sacred prev tail)
+    older_lines = []
+    for c in older_chapters:
+        tm = f"[{c['timeline_marker']}]" if c.get("timeline_marker") else ""
+        sm = (c.get("summary") or "（暂无摘要）").strip()
+        older_lines.append(f"- 第{c['chapter_no']}章《{c['title'] or '未命名'}》{tm}：{sm}")
+
+    recent_lines = []
+    for c in recent_chapters:
+        tm = f"（{c['timeline_marker']}）" if c.get("timeline_marker") else ""
+        sm = (c.get("summary") or "（暂无摘要）").strip()
+        recent_lines.append(f"- **第{c['chapter_no']}章《{c['title'] or '未命名'}》**{tm}：{sm}")
+
+    recall_lines = [
+        f"- 第{p['chapter_no']}章《{p['title'] or '未命名'}》：{p['snippet']}"
+        for p in recalled_passages
+    ]
+
+    tail_section = ""
+    if prev_chapter and prev_tail:
+        prev_title = prev_chapter["title"] or "未命名"
+        tail_section = (
+            f"### 上一章实文尾段（第{prev_chapter['chapter_no']}章《{prev_title}》·硬接续锚点）\n"
+            f"> 必须直接紧接以下场景、时间与情绪余温往下写：\n\n{prev_tail}"
+        )
+
+    # Layer 6: Current chapter target & outline (never trimmed)
+    target_lines = [
+        f"## 六、本章任务：第{current_no}章《{chapter['title'] or '待起名'}》",
+        f"- **目标字数**：约 {book.get('target_chapter_words') or 2800} 字",
+    ]
+    if chapter.get("timeline_marker"):
+        target_lines.append(f"- **时间与地点锚点**：{chapter['timeline_marker']}")
+    if (chapter.get("outline") or "").strip():
+        target_lines.append(f"\n### 本章细纲\n{chapter['outline'].strip()}")
+    else:
+        target_lines.append("\n### 本章细纲\n（暂未填写细纲，请紧接前文与未完伏笔自然推进关键冲突。）")
+
+    if include_current_draft and (chapter.get("content") or "").strip():
+        target_lines.append(f"\n### 当前已写草稿\n{chapter['content'].strip()}")
+
+    craft_section = f"## 七、写作手艺提示\n{WRITER_CRAFT_GUIDE}" if include_craft_guide else ""
+
+    def _assemble(o_lines: list[str], r_lines: list[str], rec_lines: list[str]) -> str:
+        hist_parts: list[str] = []
+        if o_lines:
+            hist_parts.append("### 早期脉络\n" + "\n".join(o_lines))
+        if rec_lines:
+            hist_parts.append("### 近期章节摘要\n" + "\n".join(rec_lines))
+        if r_lines:
+            hist_parts.append("### 跨章相关原文片段\n" + "\n".join(r_lines))
+        if tail_section:
+            hist_parts.append(tail_section)
+        history_sec = "## 五、前情脉络与时间线\n\n" + "\n\n".join(hist_parts) if hist_parts else ""
+        sections = [
+            "\n".join(bible_lines),
+            style_section,
+            char_section,
+            lore_section,
+            history_sec,
+            "\n".join(target_lines),
+            craft_section,
+        ]
+        return "\n\n---\n\n".join(s for s in sections if s.strip())
+
+    budget = max(2000, int(max_chars))
+    brief_md = _assemble(older_lines, recall_lines, recent_lines)
+    trimmed = False
+    while len(brief_md) > budget and (older_lines or recall_lines or len(recent_lines) > 2):
+        trimmed = True
+        if older_lines:
+            older_lines.pop(0)
+        elif recall_lines:
+            recall_lines.pop()
+        else:
+            recent_lines.pop(0)
+        brief_md = _assemble(older_lines, recall_lines, recent_lines)
+
+    return {
+        "book_id": book_id,
+        "chapter_id": chapter_id,
+        "chapter_no": current_no,
+        "brief_markdown": brief_md,
+        "stats": {
+            "char_count": len(brief_md),
+            "trimmed": trimmed,
+            "character_count": len(selected_characters),
+            "lore_count": len(selected_lore),
+            "thread_count": len(active_threads),
+            "recent_summary_count": len(recent_lines),
+            "older_summary_count": len(older_lines),
+            "recalled_passage_count": len(recall_lines),
+            "has_previous_tail": bool(prev_tail),
+            "previous_chapter_no": prev_chapter["chapter_no"] if prev_chapter else None,
+        },
+        "selected_characters": [c["name"] for c in selected_characters],
+        "selected_lore": [item["title"] for item in selected_lore],
+        "active_threads": [t["title"] for t in active_threads],
+        "recalled_passages": recalled_passages[: len(recall_lines)],
+    }

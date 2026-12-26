@@ -1,186 +1,85 @@
 ---
 name: novelos
-description: 用 NovelOS（本地优先的小说写作 OS，plan→write→review→commit 章节闭环）驱动从开书到投稿的完整长/中/短篇小说生产：建项目与题材包、逐章出计划与写正文、审校并按门禁意见改稿、快通道批量推进、Story State 快照与差分、交付判定与签约体检、导出 txt/docx/投稿包。触发说法：「写第 3 章」「开新书」「出计划」「审校」「改稿」「续写」「重写这一章」「快通道」「自动写下一章」「伏笔/人物状态」「导出投稿包」「签约体检」「写到哪了」。需要一个可运行的 NovelOS 服务，脚本会自动探测并可拉起。
-license: AGPL-3.0
-compatibility: 需要本机可运行的 NovelOS 服务（默认 http://127.0.0.1:18081，单用户本机、无鉴权）。仅用 Python 3.9+ 标准库，无第三方依赖；首次使用前用 scripts/novelos.py doctor 探测、ensure 拉起（需本地已有 NovelOS 仓库及依赖）。前端 UI 非必需。
-metadata:
-  version: "0.1.0"
-  source: "https://github.com/charlesnty612/NovelOS"
-  novelosVersion: "3.10.1"
-allowed-tools: Bash, Read, Grep, Glob
+description: Use NovelOS v2 as a zero-LLM novel-writing memory engine, 5-layer context brief assembler, versioned manuscript store, FTS5 search tool, and live Web viewer. The Agent writes all prose with its OWN model — never calls any LLM inside NovelOS.
 ---
 
-# NovelOS —— 由 coding agent 驱动的章节生产 OS
+# NovelOS v2 — 外部 Agent 纯工具模式
 
-NovelOS 是**本地优先**的小说写作 OS：SQLite 唯一事实源，章节走
-**plan → write → review → commit** 四段闭环，Story State 版本化（v1 快照 + delta + 回滚 + 乐观锁），
-质量门禁按 **severity × gate** 正交判定（block / confirm / auto）。
-**所有判定逻辑都在服务端**——本 skill 只是它的手和眼。
+**核心铁律：小说由你（当前 Agent）用自己的模型亲自构思、写正文、审改和总结。**
+NovelOS v2 在 Agent 模式下是**零内置 LLM、零 API Key** 的本地工具层——它负责管设定、攒伏笔、拼高信噪比写作案头包、存稿留版本快照、全文检索、同步网页工作台和导出成稿。
 
-## 写前必读（强制，先读后写）
+**不要**调用 `/api/chapters/*/draft`、`/rewrite`、`/critique`、`/plan` 或 `/api/books/brainstorm`——那些端点只给人在浏览器里用内置 MiniMax-M4 时调用。
 
-> **在写任何正文、提交任何章节、给出任何剧情结论之前，先完成下面三步。**
-> 跳过任何一步，代价都是「作者的话被丢在半路上」或「设定被悄悄改掉」。
+## 方式一：原生 MCP Server（推荐）
 
-### 第 0 步：先判断场景
+在你的 MCP 客户端配置中加入：
 
-| 用户在说什么 | 场景 | 必须读完的 references |
-|---|---|---|
-| 「开新书」「建项目」「配题材包」「配模型」「写圣经」 | 建项目 | `references/setup.md` |
-| 「写第 N 章」「出计划」「审校」「改稿」「续写」「重写」 | 章节生产 | `references/chapter.md` + `references/quality.md` |
-| 「门禁怎么算」「为什么被拦」「我能不能直接放行」 | 质量门禁 | `references/quality.md` |
-| 「能交稿了吗」「签约体检」「导出投稿包」「导出 txt/docx」 | 交付 | `references/delivery.md` |
-| 任何时候拿不准「这事能不能干 / 数据会不会外流 / 会烧多少额度」 | 边界 | `references/limits.md` |
+```json
+{
+  "mcpServers": {
+    "novelos": {
+      "command": "d:/zcodeproject/NovelOS/.venv/Scripts/python.exe",
+      "args": ["-m", "novelos", "mcp"]
+    }
+  }
+}
+```
 
-**多个场景同时命中 ⇒ 全部读完**（例如「写完这章直接导出投稿包」＝ chapter + delivery）。
+可用工具（全部直连 `data/novelos_v2.db`，零 LLM 调用）：
+- 书与设定：`list_books`、`init_book`、`get_book_overview`、`update_book`、`upsert_character`、`upsert_lore`、`upsert_thread`
+- 章节与写作：`create_chapter`、`get_chapter`、`update_chapter_outline`、`get_chapter_brief`、`save_chapter_content`、`patch_chapter_content`
+- 记忆与版本：`commit_chapter_memory`、`search_book`、`list_chapter_versions`、`restore_chapter_version`、`export_book`
+- 选题与风向：`list_trends`、`upsert_trend`、`delete_trend`（外部 Agent 联网调研到近期爆款题材后，可直接写入用户的「选题工作台」供网页端一键碰撞和开书）
 
-### 第 1 步：把对应的那一份**读到 EOF**
+## 方式二：零依赖 CLI（直连 SQLite，无需启动 Web 服务）
 
-- **必须读到 EOF**（读到最后一行）。`rg` 检索、只看标题、只摘一段、凭印象写，
-  **都不算读完**。
-- 每次读完后，用你自己的话复述该文件里的**本轮约束**；复述不出来就是没读完。
-- 端点名、请求体字段名**一律以 references 与服务端实际返回为准**，不许凭印象拼参数。
-
-### 第 2 步：重读「本轮约束」并记进上下文
-
-写正文 / 下指令之前，**重新打开**刚才那份 references 的 **「本轮约束」** 小节，
-把里面的硬约束逐条抄进你这一轮的上下文（不是"看过就行"）。那一节是本阶段的
-**不可协商项**：违反它产出的东西会被服务端门禁拦下，或直接写坏 Story State。
-
-> references 的每一份都以 **「本轮约束」** 结尾——那就是本阶段要抄进上下文的东西。
-
-## 本 skill 不做什么
-
-- **不替代作者做创作决策。** 题材走向、人物结局、章节取舍属作者/用户；本 skill 只执行。
-- **不替你写正文。** 正文由 NovelOS 的 writer agent 写；你的活是发对请求、读对报告、
-  把作者的话完整地传下去。**不要在回复里"顺手"编一段小说正文**当成产出。
-- **不改数据库、不改源码、不跑迁移。** 一切状态变化走 REST 端点。
-- **不复刻服务端的判定逻辑。** 字数带、门禁三档、章节状态机、Story State 推进
-  全部在服务端；本地一旦有第二份判定，两份就会漂。
-- **不替你"确认"质量门禁。** `confirm` 档要作者显式签字（rule_id 清单 + 理由），
-  不能由 agent 默默放行。
-- **不发起真实 LLM 调用去"验证软件行为"。** 写章/审校会真的调模型并烧额度——
-  那是**产品正常用途**，由作者决定要不要开；**为测试而调**不在此列。
-- **不碰已有内容仓的既有书籍。** 新建项目可以；改写/续写既有测试书不在授权内。
-- **不上传任何数据。** 全部在本机；详见 `references/limits.md`。
-
-## 0. bootstrap：先把 NovelOS 跑起来
-
-**每轮的第一件事**是确认服务在跑——不通就谈不上任何操作。
+用本技能自带的薄包装脚本 `skills/novelos/scripts/novelos_cli.py`（仅用 Python 标准库，自动调用项目 `.venv`）：
 
 ```bash
-# 工作目录 = NovelOS 仓库根（skill 装在别处时把路径换成该 skill 目录下的实际路径）
-NOVELOS_CLI="skills/novelos/scripts/novelos.py"
+CLI="skills/novelos/scripts/novelos_cli.py"
 
-python "$NOVELOS_CLI" doctor          # 探测 http://127.0.0.1:18081/api/health
-python "$NOVELOS_CLI" ensure           # 不在跑 → 尝试拉起（本地已有仓库时）
+# 1. 开新书（一次性原子建书 + 角色 + 设定 + 伏笔 + 初始章节）
+python "$CLI" book init --file book_spec.json
+
+# 2. 写某章前，一键拉取 5 层高信噪比写作案头包（Markdown，含上章 1200 字实文尾段）
+python "$CLI" chapter brief 1 --book-id <book_id> --raw
+
+# 3. 用你自己的模型写完正文落到临时文件，写入 NovelOS（自动快照旧版 + 同步 FTS5）
+python "$CLI" chapter write 1 --book-id <book_id> --content-file ch1.txt --title "章名"
+
+# 4. 局部精修（精确查找替换，自动留快照）
+python "$CLI" chapter patch 1 --book-id <book_id> --find-file old.txt --replace-file new.txt
+
+# 5. 回写结构化记忆（默认 direct 直接更新状态；加 --propose 存成待人工审核卡片）
+python "$CLI" memory commit 1 --book-id <book_id> --file mem1.json
+
+# 检索 / 导出
+python "$CLI" search <book_id> "黑玉"
+python "$CLI" export <book_id> --format md --out novel.md
 ```
 
-- `doctor` 成功 ⇒ 输出 `{"ok":true, "health":{"status":"ok","version":...,"tables":...}}`。
-- `doctor` 失败（退出码 3）⇒ **先 `ensure`**；`ensure` 也失败 ⇒ 把它的错误原文
-  （含日志尾部）交给用户，**不要自己猜怎么修**。
-- `ensure` 只在本机已有 NovelOS 仓库时可用（它 `python -m packages.core.api.main`），
-  **不下载任何东西**。用户还没克隆仓库 ⇒ 让他先克隆并装依赖。
+## 每章标准 5 步闭环
 
-## 1. 命令速查（全部走 `scripts/novelos.py`）
+1. **拉 brief**：调 `get_chapter_brief`（或 `chapter brief --raw`），完整读完铁律、文风样文、出场角色声音卡、相关设定、未完伏笔、前情摘要和**上一章实文尾段**。
+2. **写正文**：用你自己的模型按 brief 直接写纯小说正文（遵守下面的手艺要求）。
+3. **落稿**：调 `save_chapter_content`（或 `chapter write --content-file`），严禁把长正文直接塞进命令行参数里（Windows 有长度限制）。
+4. **回写记忆**：写完立刻提炼本章客观发生的事实变化，调 `commit_chapter_memory`：
+   ```json
+   {
+     "summary": "100-180字客观剧情摘要",
+     "timeline_marker": "本章结束时的时间与地点",
+     "character_updates": [{"name": "已有角色名", "current_state": "更新后的状态", "reason": "触发原因"}],
+     "new_characters": [],
+     "thread_updates": [{"title": "伏笔标题", "action": "new|advance|resolve|drop", "kind": "foreshadow", "description": "进展"}],
+     "lore_updates": []
+   }
+   ```
+   连续创作选 `mode: "direct"`；希望作者在 Web 右栏亲自勾选确认选 `mode: "propose"`。
+5. **随时复查**：用 `search_book` 查前文细节，防止长篇写串设定或时间线。
 
-**不要手拼 curl**——薄客户端已经处理了 base URL、JSON 编码、错误诊断。
-默认输出**紧凑 JSON**（机器可读），加 `--pretty` 给人看。
+## 写作手艺提醒
 
-| 想做什么 | 命令 |
-|---|---|
-| 探测服务 | `python "$NOVELOS_CLI" doctor` |
-| 拉起服务 | `python "$NOVELOS_CLI" ensure` |
-| 列项目 / 建项目 / 看项目 | `project list` / `project create --name "书名" [--genre 玄幻] [--writing-bible "铁律…"]` / `project show --project prj_x` |
-| 列章节 / 看章节 | `chapter list --project prj_x` / `chapter status --project prj_x --chapter-no 3` |
-| 出计划 | `chapter plan --project prj_x --chapter-no 3` |
-| 写正文 | `chapter write --project prj_x --chapter-no 3 --target-word-count 3000` |
-| 审校 | `chapter review --project prj_x --chapter-no 3 --wait` |
-| 提交 | `chapter commit --project prj_x --chapter-no 3` |
-| 看 run / 恢复 / 人工批准 | `run status <run_id>` / `run resume <run_id> --human-input '{…}'` / `run approve <run_id>` |
-| Story State | `state show --project prj_x [--version 7]` / `state diff --project prj_x --a 6 --b 7` |
-| 质量报告 | `quality report --chapter ch_x` / `quality report --project prj_x` |
-| 门禁显式接受 | `quality gate-override --rule-id AI-BEAT-REPEAT --reason "刻意的复沓"` |
-| 交付判定 / 签约体检 | `delivery verdict --project prj_x` / `delivery signing-check --project prj_x` |
-| 导出 | `export --kind txt\|docx\|submission --project prj_x [--chapter-no 3] [--out 路径]` |
-
-`--chapter-no N` 由客户端查一次章节列表换算成 `chapter_id`（**唯一**的本地便利变换；
-其余参数逐字透传给服务端）。
-
-## 2. 典型节奏
-
-```
-plan → write → review → commit
-```
-
-1. **plan**（可跳过，但跳过后没有章节目标/节拍可依）：产出导演计划，落
-   `chapters.plan_json`。要人工定调就写 `chapters.outline_json`（策展面，planner 不覆盖它）。
-2. **write**：写正文，落草稿（`drafts` 表，每次新版本）。
-3. **review**：审校，**通常停在 `PAUSED` 等作者决议**——读 `run status` 的
-   `pause_payload`，把评审意见摘要给作者，**由作者拍板**（`run approve` / `run resume`）。
-4. **commit**：提交，把本章结果写进 Story State（推进角色目标 / 收放伏笔 / 记世界观 delta）。
-
-**每个起跑端点都立即返回 `{"run_id","status":"RUNNING","current_node":null}`**——
-真终态要**轮询** `GET /api/runs/{id}`。客户端已经封装好：
-
-```bash
-python "$NOVELOS_CLI" chapter review --project prj_x --chapter-no 3 --wait
-# → {"run_id":…,"started":{…},"final":{"status":"PAUSED","pause_payload":{…}}}
-```
-
-`--wait` 会在**终态（COMPLETED/FAILED/CANCELLED）或 PAUSED（等人工）**时停下。
-**PAUSED 不是失败**——它在等人。
-
-## 3. 快通道（`--fast-mode`）
-
-快通道 = **关闸门，不关判定**：跳过人工审批门与门禁**阻断**，
-但 `observer` 照跑（伏笔照收、角色目标照推进、Story State 照写），
-质量报告也照算、照落库。
-
-- 想要「少一次人工往返」：项目级开 `projects.fast_mode`（`project create --fast-mode`），
-  或单次运行加 `--fast-mode`；单次关用 `--no-fast-mode`。
-- **「写完自动提交」是另一个独立开关** `--auto-commit`（per-request，默认关）；
-  快通道本身不负责起 commit run。
-- **快通道 ≠ 自动批准**：它**不替你签字**。`confirm` 档在快通道下**不再阻断**
-  （`should_block` 恒假，走 `report` 语义），但报告照落库——
-  **「没被拦」不等于「已签字」**。
-- 详见 `references/chapter.md` 的「本轮约束」。
-
-## 4. 质量门禁：block / confirm / auto
-
-后果轴与严重度**正交**（`packages/core/quality/issues.py::issue_gate` 是唯一权威）：
-
-| 档 | 含义 | 谁能放行 |
-|---|---|---|
-| `block` | 硬停 | **不可覆盖**。修好再提交 |
-| `confirm` | 不许静默通过 | 作者显式接受：`{"rule_ids":[…],"reason":"…"}`（须覆盖**全部**命中的 confirm rule_id 且理由非空） |
-| `auto` | 静默通过 | 无需动作 |
-
-`block` 与 `confirm` 同时命中时，服务端的阻断消息会带**两类** rule_id 清单 +
-证据摘录。**照着清单修，不要猜。** 详见 `references/quality.md`。
-
-## 5. 交付
-
-```bash
-python "$NOVELOS_CLI" delivery verdict --project prj_x          # 逐章交付判定 + 项目汇总
-python "$NOVELOS_CLI" delivery signing-check --project prj_x    # 签约体检
-python "$NOVELOS_CLI" export --kind submission --project prj_x  # 投稿包（服务端 format=fanqie）
-```
-
-`--kind` → 服务端 `format`：`txt`→`txt`、`docx`→`docx`、`submission`→`fanqie`。
-导出是**文件下载**（不是 JSON），客户端会落盘并回报路径。详见 `references/delivery.md`。
-
-## 6. 自检（改本 skill 时）
-
-```bash
-python skills/novelos/scripts/check_skill_package.py            # 契约自检
-python skills/novelos/scripts/check_skill_package.py --selftest  # 造坏副本并断言自己报红
-```
-
-## 参考文件（按需读，读到 EOF）
-
-- `references/setup.md` —— 建项目 / 题材包 / 模型配置 / 写作圣经
-- `references/chapter.md` —— 单章 plan→write→review→commit 操作手册（含轮询与快通道）
-- `references/quality.md` —— 质量门禁怎么读、gate_override 正确用法
-- `references/delivery.md` —— 交付判定 / 签约体检 / 投稿包导出
-- `references/limits.md` —— 边界与已知限制（无鉴权 / 数据不出本机 / 额度 / 不做什么）
+- **镜头化叙事，拒绝对白/心理说明书**：禁「心中五味杂陈」「空气仿佛凝固」「眼眸中闪过一丝不易察觉的……」「嘴角勾起一抹意味深长的笑」「这一刻命运的齿轮开始转动」。
+- **紧接前文**：第一段直接接上章实文尾段的时间、地点、动作和情绪余温，不瞬移、不复述。
+- **活人对白**：严格贴合角色卡里的 `voice`，句句带立场或潜台词；连续纯对白不超过 4 轮必须垫动作或反应。
+- **爽点给足正面镜头，章末留强钩子**：绝不鸡汤升华收尾，直接输出纯净正文。
