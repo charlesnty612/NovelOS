@@ -66,6 +66,8 @@ secrets*.json*
 /tmp/
 # 本地工具配置（Claude Code 会话设置），非项目内容
 .claude/
+# 本地 Git worktree 目录，非项目内容
+.worktrees/
 
 # ── 2026-10-23 全面审查第二轮新增（防回流；依据 AGENTS.md 硬规则 5）──────────
 # ① 加密备份产物：`.gitignore` 上文只有 `*.db`，`.enc` 后缀不匹配
