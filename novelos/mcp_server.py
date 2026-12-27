@@ -8,7 +8,7 @@ from typing import Any
 
 from . import __version__
 from .context import build_chapter_brief
-from .craft import analyze_chapter_craft
+from .craft import analyze_book_craft, analyze_chapter_craft
 from .db import (
     commit_memory,
     create_chapter,
@@ -34,7 +34,7 @@ from .db import (
 )
 from .export import export_book
 from .importers import import_manuscript
-from .longform import list_chapter_critiques, reorder_chapters, upsert_volume
+from .longform import list_chapter_critiques, reorder_chapters, save_chapter_critique, upsert_volume
 from .workspace_tools import (
     create_db_backup,
     find_in_book_chapters,
@@ -376,8 +376,9 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "analyze_chapter_craft",
         "description": (
-            "Run a fast zero-LLM literary craft diagnostic on a chapter: AI cliché hits with verbatim snippets, "
-            "choppy PPT paragraph rhythm, dialogue ratio, sentence-crutch density, word-count fit, "
+            "Run a fast zero-LLM literary craft diagnostic on a chapter: Markdown leakage, exclamation overload, "
+            "adjacent duplicate clauses, overused tics, sporadic Traditional/Simplified mix, AI cliché hits with "
+            "verbatim snippets, choppy PPT paragraph rhythm, dialogue ratio, sentence-crutch density, word-count fit, "
             "missing outline characters, and overdue foreshadowing threads."
         ),
         "inputSchema": {
@@ -386,6 +387,39 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "chapter_ref": {"type": "string"},
                 "book_id": {"type": "string"},
+            },
+        },
+    },
+    {
+        "name": "analyze_book_craft",
+        "description": (
+            "Run a zero-LLM book-wide craft, consistency, and volume drift audit (Markdown leaks, exclamation "
+            "inflation, word-count shrinkage, duplicate glitches, cross-chapter tics, flagged chapters, "
+            "and critique coverage)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "required": ["book_id"],
+            "properties": {
+                "book_id": {"type": "string"},
+            },
+        },
+    },
+    {
+        "name": "save_chapter_critique",
+        "description": (
+            "Persist an editorial critique produced by the external Agent into chapter_critiques "
+            "(zero LLM calls)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "required": ["chapter_ref", "critique"],
+            "properties": {
+                "chapter_ref": {"type": "string"},
+                "book_id": {"type": "string"},
+                "focus": {"type": "string", "default": ""},
+                "model": {"type": "string", "default": "external_agent"},
+                "critique": {"type": "object"},
             },
         },
     },
@@ -602,6 +636,21 @@ def handle_tool_call(db_path: str, name: str, args: dict[str, Any]) -> Any:
         if name == "analyze_chapter_craft":
             ch = get_chapter_by_ref(conn, str(args["chapter_ref"]), args.get("book_id"))
             return analyze_chapter_craft(conn, ch["book_id"], ch["id"])
+        if name == "analyze_book_craft":
+            return analyze_book_craft(conn, str(args["book_id"]))
+        if name == "save_chapter_critique":
+            ch = get_chapter_by_ref(conn, str(args["chapter_ref"]), args.get("book_id"))
+            critique_obj = args.get("critique")
+            if not isinstance(critique_obj, dict):
+                raise ValueError("critique must be a JSON object")
+            return save_chapter_critique(
+                conn,
+                ch["book_id"],
+                ch["id"],
+                str(args.get("focus") or ""),
+                critique_obj,
+                model=str(args.get("model") or "external_agent"),
+            )
         if name == "upsert_volume":
             return upsert_volume(conn, str(args["book_id"]), args)
         if name == "reorder_chapters":

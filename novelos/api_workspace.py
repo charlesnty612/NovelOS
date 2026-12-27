@@ -9,6 +9,7 @@ from fastapi import FastAPI, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
+from .craft import analyze_book_craft
 from .db import get_conn
 from .llm import LLMClient
 from .workspace_tools import (
@@ -97,6 +98,14 @@ def register_workspace_routes(
         conn = _conn()
         try:
             return get_writing_stats(conn, book_id, days=days)
+        finally:
+            conn.close()
+
+    @app.get("/api/books/{book_id}/craft-audit")
+    def api_book_craft_audit(book_id: str) -> dict[str, Any]:
+        conn = _conn()
+        try:
+            return analyze_book_craft(conn, book_id)
         finally:
             conn.close()
 

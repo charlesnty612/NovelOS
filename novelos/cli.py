@@ -10,7 +10,7 @@ from typing import Any
 
 from .config import DEFAULT_HOST, DEFAULT_PORT, get_db_path
 from .context import build_chapter_brief
-from .craft import analyze_chapter_craft
+from .craft import analyze_book_craft, analyze_chapter_craft
 from .db import (
     commit_memory,
     create_book,
@@ -133,6 +133,8 @@ def _build_parser() -> argparse.ArgumentParser:
     sb_stats = bs.add_parser("stats", help="Show daily writing stats and streak")
     sb_stats.add_argument("--book-id", default=None)
     sb_stats.add_argument("--days", type=int, default=30)
+    sb_audit = bs.add_parser("audit", help="Run zero-LLM book-wide craft and volume drift audit")
+    sb_audit.add_argument("book_id")
 
     # backup
     sp_bak = sub.add_parser("backup", help="Manage online SQLite WAL backups")
@@ -404,6 +406,8 @@ def main(argv: list[str] | None = None) -> int:
                 )
             elif args.action == "stats":
                 out = get_writing_stats(conn, args.book_id, days=args.days)
+            elif args.action == "audit":
+                out = analyze_book_craft(conn, args.book_id)
         elif args.cmd == "backup":
             if args.action == "list":
                 out = {"backups": list_db_backups(db_path)}

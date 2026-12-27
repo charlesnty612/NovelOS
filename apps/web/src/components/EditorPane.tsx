@@ -539,8 +539,9 @@ export function EditorPane({
         <div className="editor-meta-row">
           <input
             className="input"
-            style={{ width: 150, padding: '4px 8px', fontSize: 12 }}
+            style={{ minWidth: 150, flex: '1 1 190px', maxWidth: 280, padding: '4px 8px', fontSize: 12 }}
             placeholder="时间与地点锚点"
+            title={timeline || '时间与地点锚点'}
             value={timeline}
             onChange={(e) => {
               setTimeline(e.target.value);

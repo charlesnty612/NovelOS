@@ -47,11 +47,70 @@ export function CraftCard({ craft, loading, onRefresh, onLocateQuote }: CraftCar
             <span className={`pill ${craft.short_narrative_ratio > 0.58 ? 'pill-warn' : ''}`}>
               短段 {Math.round(craft.short_narrative_ratio * 100)}%
             </span>
+            {((craft.exclamation_per_1k ?? 0) >= 6.5 || (craft.double_exclamation_count ?? 0) >= 2) && (
+              <span
+                className={`pill ${
+                  (craft.exclamation_per_1k ?? 0) >= 10 || (craft.double_exclamation_count ?? 0) >= 4
+                    ? 'pill-danger'
+                    : 'pill-warn'
+                }`}
+              >
+                叹号 {craft.exclamation_count ?? 0}（{craft.exclamation_per_1k ?? 0}/千字）
+              </span>
+            )}
             <span className="pill">均段 {craft.avg_paragraph_chars} 字</span>
           </div>
 
-          {craft.cliche_hits.length > 0 && (
+          {((craft.markdown_hits?.length ?? 0) > 0 ||
+            (craft.duplicate_phrase_hits?.length ?? 0) > 0 ||
+            (craft.traditional_hits?.length ?? 0) > 0 ||
+            (craft.tic_alerts?.length ?? 0) > 0 ||
+            craft.cliche_hits.length > 0) && (
             <div className="craft-hits">
+              {(craft.markdown_hits ?? []).map((hit, idx) => (
+                <button
+                  key={`md-${idx}`}
+                  type="button"
+                  className="craft-hit-chip danger"
+                  title={`点击定位 Markdown 残留：${hit.snippet}`}
+                  onClick={() => onLocateQuote?.(hit.snippet)}
+                >
+                  MD残留: {hit.text.slice(0, 14)}
+                </button>
+              ))}
+              {(craft.duplicate_phrase_hits ?? []).map((hit, idx) => (
+                <button
+                  key={`dup-${idx}`}
+                  type="button"
+                  className="craft-hit-chip danger"
+                  title={`点击定位重复短语：${hit.snippet}`}
+                  onClick={() => onLocateQuote?.(hit.snippet)}
+                >
+                  重复短语: {hit.phrase.slice(0, 10)}
+                </button>
+              ))}
+              {(craft.traditional_hits ?? []).map((hit, idx) => (
+                <button
+                  key={`trad-${idx}`}
+                  type="button"
+                  className="craft-hit-chip"
+                  title={`点击定位繁体漏字：${hit.snippet}`}
+                  onClick={() => onLocateQuote?.(hit.snippet)}
+                >
+                  繁体漏字: {hit.char} ×{hit.count}
+                </button>
+              ))}
+              {(craft.tic_alerts ?? []).map((hit) => (
+                <button
+                  key={`tic-${hit.word}`}
+                  type="button"
+                  className="craft-hit-chip"
+                  title={`点击定位高频口癖：${hit.snippet}`}
+                  onClick={() => onLocateQuote?.(hit.snippet)}
+                >
+                  口癖: {hit.word} ×{hit.count}
+                </button>
+              ))}
               {craft.cliche_hits.map((hit) => (
                 <button
                   key={hit.phrase}

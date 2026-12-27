@@ -25,9 +25,9 @@ NovelOS v2 在 Agent 模式下是**零内置 LLM、零 API Key** 的本地工具
 }
 ```
 
-可用工具（全部直连 `data/novelos_v2.db`，零 LLM 调用，共 30 个）：
+可用工具（全部直连 `data/novelos_v2.db`，零 LLM 调用，共 32 个）：
 - 书与设定：`list_books`、`init_book`、`get_book_overview`、`update_book`、`upsert_character`、`upsert_lore`、`upsert_thread`、`upsert_volume`
-- 章节与写作：`create_chapter`、`get_chapter`、`update_chapter_outline`、`reorder_chapters`、`get_chapter_brief`、`save_chapter_content`、`patch_chapter_content`、`analyze_chapter_craft`、`list_chapter_critiques`
+- 章节与写作：`create_chapter`、`get_chapter`、`update_chapter_outline`、`reorder_chapters`、`get_chapter_brief`、`save_chapter_content`、`patch_chapter_content`、`analyze_chapter_craft`、`analyze_book_craft`、`save_chapter_critique`、`list_chapter_critiques`
 - 全书工具、统计与备份：`find_in_book`、`replace_in_book`、`get_writing_stats`、`create_backup`
 - 记忆、导入与导出：`commit_chapter_memory`、`search_book`、`list_chapter_versions`、`restore_chapter_version`、`import_manuscript`、`export_book`
 - 选题与风向：`list_trends`、`upsert_trend`、`delete_trend`（外部 Agent 联网调研到近期爆款题材后，可直接写入用户的「选题工作台」供网页端一键碰撞和开书）
@@ -80,6 +80,12 @@ python "$CLI" export <book_id> --format md --out novel.md
    ```
    连续创作选 `mode: "direct"`；希望作者在 Web 右栏亲自勾选确认选 `mode: "propose"`。
 5. **随时复查**：用 `search_book` 查前文细节，防止长篇写串设定或时间线。
+
+## 长篇防滑坡铁律
+
+- **正文 100% 纯文本**：严禁混入 `**加粗**`、`` `反引号` ``、`- 列表`、`# 标题` 等任何 Markdown 排版符号。
+- **每章必过体检门禁**：落稿后立刻跑 `analyze_chapter_craft`（或 `chapter check`）；若 `craft_score < 85` 或检出 Markdown 残留 / 相邻重复句 / 偶发繁体漏字，**必须当场修完复检通过**再推进下一章。
+- **阶段性全书审计与审读落库**：每写完 5 章或每卷收官，跑一次 `analyze_book_craft`（或 CLI `book audit <book_id>`）排查卷级字数缩水、叹号通胀与跨章口癖，并用 `save_chapter_critique` 为开篇/高潮/卷末等关键章沉淀审读记录，推进状态为 `revised` / `done`。
 
 ## 写作手艺提醒
 

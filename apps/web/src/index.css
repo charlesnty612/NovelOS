@@ -1090,12 +1090,50 @@ button:disabled {
   }
 }
 
+.mobile-only-btn {
+  display: none;
+}
+
+.mobile-drawer-backdrop {
+  display: none;
+}
+
 @media (max-width: 860px) {
+  .mobile-only-btn {
+    display: inline-flex;
+  }
   .workbench-grid {
     grid-template-columns: minmax(0, 1fr);
   }
   .pane-left, .pane-right {
     display: none;
+  }
+  .workbench-grid.mobile-drawer-left .pane-left {
+    display: flex;
+    position: fixed;
+    top: 52px;
+    left: 0;
+    bottom: 0;
+    width: min(86vw, 340px);
+    z-index: 45;
+    box-shadow: var(--shadow-md);
+  }
+  .workbench-grid.mobile-drawer-right .pane-right {
+    display: flex;
+    position: fixed;
+    top: 52px;
+    right: 0;
+    bottom: 0;
+    width: min(86vw, 340px);
+    z-index: 45;
+    box-shadow: var(--shadow-md);
+  }
+  .mobile-drawer-backdrop {
+    display: block;
+    position: fixed;
+    inset: 52px 0 0 0;
+    background: rgba(18, 16, 14, 0.4);
+    z-index: 40;
   }
   .diff-grid, .usage-stats-grid, .form-grid-2 {
     grid-template-columns: 1fr 1fr;
@@ -2110,4 +2148,40 @@ button:disabled {
   .reader-article {
     padding: 20px 18px 40px;
   }
+}
+
+/* ---------- Craft Audit & Danger Chips ---------- */
+.craft-hit-chip.danger {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.audit-warning-box {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--warn);
+  background: var(--warn-soft);
+  color: var(--ink);
+}
+
+.audit-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  margin-top: 6px;
+}
+
+.audit-table th,
+.audit-table td {
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.audit-table th {
+  color: var(--ink-muted);
+  font-weight: 600;
 }

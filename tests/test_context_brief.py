@@ -275,3 +275,40 @@ def test_brief_temporal_character_state_and_volume_summary_compression(tmp_path:
         assert "第8章剧透：已成北境侯" in brief_ch10["brief_markdown"]
     finally:
         conn.close()
+
+
+def test_brief_drift_guard_injects_recent_quality_warnings_without_trimming_tail(tmp_path: Path) -> None:
+    db_path = str(tmp_path / "drift_guard.db")
+    init_db(db_path)
+    conn = get_conn(db_path)
+    try:
+        book = init_book_bundle(conn, {"title": "纠偏测试书", "target_chapter_words": 2000})["book"]
+        bid = book["id"]
+        c1 = create_chapter(conn, bid, {"chapter_no": 1, "title": "起势"})
+        save_chapter_content(
+            conn,
+            c1["id"],
+            "他走进巷子，**加粗词条**亮起！爆炸！！轰鸣！！\n" + ("雨落在石板上。" * 30),
+            source="agent_write",
+        )
+        c2 = create_chapter(conn, bid, {"chapter_no": 2, "title": "赶工"})
+        tail_anchor = "UNIQUE_TAIL_ANCHOR_1200_CHECK"
+        save_chapter_content(
+            conn,
+            c2["id"],
+            ("雨夜巷战短段落。" * 30) + " " + tail_anchor,
+            source="agent_write",
+        )
+        c3 = create_chapter(conn, bid, {"chapter_no": 3, "title": "续章", "outline": "UNIQUE_OUTLINE_CHECK"})
+        brief = build_chapter_brief(conn, bid, c3["id"])
+        assert brief["stats"]["drift_warning_count"] == 3
+        assert len(brief["recent_drift_warnings"]) == 3
+        md = brief["brief_markdown"]
+        assert "### 近期质量纠偏提醒" in md
+        assert "Markdown" in md
+        assert "叹号" in md
+        assert "字数偏短" in md
+        assert tail_anchor in md
+        assert "UNIQUE_OUTLINE_CHECK" in md
+    finally:
+        conn.close()

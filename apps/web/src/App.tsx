@@ -54,6 +54,7 @@ export function App() {
   const [showSearchReplace, setShowSearchReplace] = useState(false);
   const [showStatsModal, setShowStatsModal] = useState(false);
   const [focusMode, setFocusMode] = useState(false);
+  const [mobileDrawer, setMobileDrawer] = useState<'none' | 'left' | 'right'>('none');
 
   // Draft streaming state (owned here so EditorPane & CopilotPane stay in sync)
   const [draftStreaming, setDraftStreaming] = useState(false);
@@ -205,6 +206,7 @@ export function App() {
         }
         const ch = await api.getChapter(chapterId);
         setActiveChapter(ch);
+        setMobileDrawer('none');
         setDraftMetrics(null);
         setReviseDiff((prev) => (prev && prev.chapterId !== ch.id ? null : prev));
         try {
@@ -457,6 +459,14 @@ export function App() {
           >
             ← 书架
           </button>
+          <button
+            type="button"
+            className="btn btn-sm btn-ghost mobile-only-btn"
+            aria-label="切换目录侧栏"
+            onClick={() => setMobileDrawer((d) => (d === 'left' ? 'none' : 'left'))}
+          >
+            ☰ 目录
+          </button>
           <span className="topbar-title">《{overview.book.title}》</span>
           <button
             type="button"
@@ -492,8 +502,19 @@ export function App() {
           </button>
           <button
             type="button"
+            className="btn btn-sm btn-ghost mobile-only-btn"
+            aria-label="切换助手侧栏"
+            onClick={() => setMobileDrawer((d) => (d === 'right' ? 'none' : 'right'))}
+          >
+            ✨ 助手
+          </button>
+          <button
+            type="button"
             className="btn btn-sm btn-ghost"
-            onClick={() => setFocusMode((v) => !v)}
+            onClick={() => {
+              setFocusMode((v) => !v);
+              setMobileDrawer('none');
+            }}
           >
             {focusMode ? '退出专注' : '专注'}
           </button>
@@ -600,7 +621,17 @@ export function App() {
         </div>
       </header>
 
-      <div className={`workbench-grid${focusMode ? ' focus-mode' : ''}`}>
+      <div
+        className={`workbench-grid${focusMode ? ' focus-mode' : ''}${
+          mobileDrawer !== 'none' ? ` mobile-drawer-${mobileDrawer}` : ''
+        }`}
+      >
+        {mobileDrawer !== 'none' && (
+          <div
+            className="mobile-drawer-backdrop"
+            onClick={() => setMobileDrawer('none')}
+          />
+        )}
         {!focusMode && (
           <LeftSidebar
             book={overview.book}
@@ -755,6 +786,7 @@ export function App() {
           onBookGoalUpdated={async () => {
             await refreshActiveBook(false);
           }}
+          onJumpToChapter={(chapterId) => void selectChapter(chapterId)}
           onNotify={notify}
         />
       )}

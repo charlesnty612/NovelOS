@@ -433,6 +433,53 @@ describe('NovelOS v2 Workbench', () => {
           chapters: [{ chapter_id: 'ch_1', chapter_no: 1, title: '表盖里的死人', replacements: 1 }],
         });
       }
+      if (url === '/api/books/book_1/craft-audit' && method === 'GET') {
+        return jsonResponse({
+          book_id: 'book_1',
+          book_title: SAMPLE_BOOK.title,
+          target_chapter_words: 2800,
+          chapter_count: 1,
+          prose_chapter_count: 1,
+          draft_only_count: 1,
+          critiqued_chapter_count: 0,
+          avg_craft_score: 76,
+          min_craft_score: 76,
+          total_words: 26,
+          avg_chapter_words: 26,
+          total_markdown_leaks: 1,
+          markdown_leak_chapters: 1,
+          total_duplicate_glitches: 0,
+          total_traditional_glitches: 0,
+          high_exclamation_chapters: 0,
+          cross_chapter_tics: [{ word: '骤然', count: 10, per_chapter: 10 }],
+          volume_drift: [
+            {
+              volume_id: 'vol_1',
+              volume_no: 1,
+              title: '第一卷',
+              chapter_count: 1,
+              avg_words: 26,
+              avg_craft_score: 76,
+              avg_exclamations: 2,
+              markdown_leak_chapters: 1,
+            },
+          ],
+          drift_warnings: ['全书共 1 章检出 1 处 Markdown 格式残留，发布前必须清洗'],
+          flagged_chapters: [
+            {
+              chapter_id: 'ch_1',
+              chapter_no: 1,
+              title: '表盖里的死人',
+              word_count: 26,
+              status: 'draft',
+              craft_score: 76,
+              markdown_count: 1,
+              exclamation_count: 2,
+              top_alerts: ['检出 1 处 Markdown 格式残留'],
+            },
+          ],
+        });
+      }
       if ((url.startsWith('/api/books/book_1/stats') || url.startsWith('/api/stats')) && method === 'GET') {
         return jsonResponse({
           book_id: url.includes('book_1') ? 'book_1' : null,
@@ -540,6 +587,20 @@ describe('NovelOS v2 Workbench', () => {
           dialogue_ratio: 0,
           short_narrative_ratio: 0,
           max_consecutive_short_narrative: 0,
+          exclamation_count: 12,
+          exclamation_per_1k: 7.5,
+          double_exclamation_count: 1,
+          markdown_hits: [
+            {
+              kind: 'bold',
+              text: '**加粗词**',
+              snippet: '铜铃在梁下晃了两下，一声也没响。',
+            },
+          ],
+          markdown_hit_count: 1,
+          duplicate_phrase_hits: [],
+          tic_alerts: [{ word: '骤然', count: 5, per_1k: 2.0, snippet: '沈砚夹起镊子。' }],
+          traditional_hits: [],
           cliche_hits: [
             {
               phrase: '铜铃在梁下',
@@ -1008,9 +1069,12 @@ describe('NovelOS v2 Workbench', () => {
     await user.click(screen.getByRole('button', { name: '编辑' }));
     expect(await screen.findByTestId('prose-editor')).toBeInTheDocument();
 
-    // Instant zero-LLM craft card + cliché chip click locate
+    // Instant zero-LLM craft card + cliché/MD/tic chip click locate
     await user.click(screen.getByRole('button', { name: '审读' }));
-    expect(await screen.findByTestId('craft-report-card')).toHaveTextContent('体检 76 分');
+    const craftCard = await screen.findByTestId('craft-report-card');
+    expect(craftCard).toHaveTextContent('体检 76 分');
+    expect(craftCard).toHaveTextContent('MD残留: **加粗词**');
+    expect(craftCard).toHaveTextContent('口癖: 骤然 ×5');
     await user.click(screen.getByRole('button', { name: /铜铃在梁下 ×1/ }));
     expect(await screen.findByTestId('rewrite-bar')).toBeInTheDocument();
 
@@ -1122,6 +1186,10 @@ describe('NovelOS v2 Workbench', () => {
     await waitFor(() => {
       expect(screen.getByText(/已备份数据库/)).toBeInTheDocument();
     });
+    // Switch to Book Craft Audit tab
+    await user.click(screen.getByTestId('tab-book-audit'));
+    expect(await screen.findByTestId('audit-drift-warnings')).toHaveTextContent('Markdown');
+    expect(await screen.findByTestId('audit-flagged-chapters')).toHaveTextContent('表盖里的死人');
     await user.click(screen.getByRole('button', { name: '关闭' }));
 
     // AI reverse-engineering button inside Bible tab

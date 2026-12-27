@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-from novelos.craft import analyze_chapter_craft, analyze_prose_text
+from novelos.craft import analyze_book_craft, analyze_chapter_craft, analyze_prose_text
 from novelos.db import (
     create_chapter,
     get_conn,
@@ -15,6 +15,7 @@ from novelos.db import (
     upsert_character,
     upsert_thread,
 )
+from novelos.longform import upsert_volume
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -127,5 +128,75 @@ def test_analyze_chapter_craft_uses_db_records_and_rewards_clean_prose(tmp_path:
         assert report["overdue_threads"] == []
         assert report["length_status"] == "ok"
         assert 0.10 <= report["dialogue_ratio"] <= 0.45
+    finally:
+        conn.close()
+
+
+def test_analyze_prose_detects_markdown_exclamations_duplicates_tics_and_traditional() -> None:
+    dirty = (
+        "# 第三章 决战\n"
+        "他走进院子，**【纯阳气血（蓝）】**亮起，当前槽位 `5/5`。\n"
+        "- 解锁第6槽位\n"
+        "他冷冷顶住对方下巴，冷峻的声音压在雨声里，转身又压下半寸，冷峻的声音压在雨声里。\n"
+        "先生，你怎麼知道他藏在这里？\n"
+    ) + ("骤然轰鸣！彻底碎裂！冰冷刀光！瞬间炸开！！\n" * 6)
+    filler = "雨落在青砖上，人们各自沉默着收拾残局，灯火在风里摇曳，脚步声慢慢退到巷口外面。" * 10
+    text = dirty + filler
+    rep = analyze_prose_text(text, target_words=1000, chapter_no=3)
+    assert rep["markdown_hit_count"] >= 4
+    assert {h["kind"] for h in rep["markdown_hits"]} >= {"heading", "bold", "code", "bullet"}
+    assert rep["double_exclamation_count"] >= 6
+    assert rep["exclamation_per_1k"] >= 10.0
+    assert any("冷峻的声音压在雨声里" in h["phrase"] for h in rep["duplicate_phrase_hits"])
+    assert any(h["char"] == "麼" for h in rep["traditional_hits"])
+    assert {t["word"] for t in rep["tic_alerts"]} >= {"骤然", "彻底"}
+    assert rep["craft_score"] < 70
+    for h in rep["markdown_hits"]:
+        assert h["snippet"] in text
+
+    # Genuine Traditional Chinese passage must NOT trigger false-positive traditional_hits.
+    trad_text = (
+        "這時候雨點打在青石板上，他們站在門前看著燈火熄滅。他說這個地方已經沒有退路，我們應該現在就動身離開。"
+        "可是門外傳來腳步聲，他聽見有人問了一句話，回頭發現長廊盡頭站著一個陌生的人影。"
+    ) * 4
+    trad_rep = analyze_prose_text(trad_text, target_words=300, chapter_no=1)
+    assert trad_rep["traditional_hits"] == []
+
+    # Tighter length_status floor: < 0.80 is short.
+    short_text = "雨点落在檐下，他推开木门走进屋里。" * 42  # ~714 chars
+    short_rep = analyze_prose_text(short_text, target_words=1000, chapter_no=1)
+    assert short_rep["length_status"] == "short"
+    assert short_rep["craft_score"] < 100
+
+
+def test_analyze_book_craft_detects_volume_drift_and_flagged_chapters(tmp_path: Path) -> None:
+    db_path = str(tmp_path / "audit.db")
+    init_db(db_path)
+    conn = get_conn(db_path)
+    try:
+        book = init_book_bundle(conn, {"title": "漂移测试书", "target_chapter_words": 800})["book"]
+        bid = book["id"]
+        v1 = upsert_volume(conn, bid, {"volume_no": 1, "title": "第一卷"})
+        v2 = upsert_volume(conn, bid, {"volume_no": 2, "title": "第二卷"})
+        clean_unit = "“今晚不动手。”梁砚把铜锁扣回木匣，“门外的人还没走远，等灯灭了再看账本。”\n\n"
+        c1 = create_chapter(conn, bid, {"chapter_no": 1, "title": "雨夜", "volume_id": v1["id"]})
+        save_chapter_content(conn, c1["id"], clean_unit * 24, source="agent_write")
+        c2 = create_chapter(conn, bid, {"chapter_no": 2, "title": "赶工", "volume_id": v2["id"]})
+        rushed = (
+            "**【破限】**！炸了！！裂了！！\n"
+            + ("他抬手劈下！火光冲天！\n" * 12)
+            + "骤然骤然骤然骤然骤然。"
+            + "风声在巷口里来回卷动着湿漉漉的纸灰，没有人先开口说话。" * 10
+        )
+        save_chapter_content(conn, c2["id"], rushed, source="agent_write")
+        audit = analyze_book_craft(conn, bid)
+        assert audit["prose_chapter_count"] == 2
+        assert audit["total_markdown_leaks"] >= 1
+        assert audit["markdown_leak_chapters"] == 1
+        assert len(audit["volume_drift"]) == 2
+        assert any("缩水" in w for w in audit["drift_warnings"])
+        assert any("叹号" in w for w in audit["drift_warnings"])
+        assert any("Markdown" in w for w in audit["drift_warnings"])
+        assert audit["flagged_chapters"][0]["chapter_no"] == 2
     finally:
         conn.close()

@@ -428,12 +428,62 @@ export interface CraftReport {
   dialogue_ratio: number;
   short_narrative_ratio: number;
   max_consecutive_short_narrative: number;
+  exclamation_count?: number;
+  exclamation_per_1k?: number;
+  double_exclamation_count?: number;
+  markdown_hits?: Array<{ kind: string; text: string; snippet: string }>;
+  markdown_hit_count?: number;
+  duplicate_phrase_hits?: Array<{ phrase: string; snippet: string }>;
+  tic_alerts?: Array<{ word: string; count: number; per_1k: number; snippet: string }>;
+  traditional_hits?: Array<{ char: string; count: number; snippet: string }>;
   cliche_hits: CraftClicheHit[];
   pattern_alerts: CraftPatternAlert[];
   characters_present: string[];
   missing_outline_characters: string[];
   overdue_threads: CraftOverdueThread[];
   alerts: string[];
+}
+
+export interface BookCraftAudit {
+  book_id: string;
+  book_title: string;
+  target_chapter_words: number;
+  chapter_count: number;
+  prose_chapter_count: number;
+  draft_only_count: number;
+  critiqued_chapter_count: number;
+  avg_craft_score: number;
+  min_craft_score: number;
+  total_words: number;
+  avg_chapter_words: number;
+  total_markdown_leaks: number;
+  markdown_leak_chapters: number;
+  total_duplicate_glitches: number;
+  total_traditional_glitches: number;
+  high_exclamation_chapters: number;
+  cross_chapter_tics: Array<{ word: string; count: number; per_chapter: number }>;
+  volume_drift: Array<{
+    volume_id: string | null;
+    volume_no: number;
+    title: string;
+    chapter_count: number;
+    avg_words: number;
+    avg_craft_score: number;
+    avg_exclamations: number;
+    markdown_leak_chapters: number;
+  }>;
+  drift_warnings: string[];
+  flagged_chapters: Array<{
+    chapter_id: string;
+    chapter_no: number;
+    title: string;
+    word_count: number;
+    status: string;
+    craft_score: number;
+    markdown_count: number;
+    exclamation_count: number;
+    top_alerts: string[];
+  }>;
 }
 
 export interface CritiqueAiFluffItem {
@@ -948,6 +998,8 @@ export const api = {
     }),
   getBookStats: (bookId: string, days = 30) =>
     requestJson<WritingStats>(`/api/books/${bookId}/stats?days=${days}`),
+  getBookCraftAudit: (bookId: string) =>
+    requestJson<BookCraftAudit>(`/api/books/${bookId}/craft-audit`),
   getGlobalStats: (days = 30) => requestJson<WritingStats>(`/api/stats?days=${days}`),
   listBackups: () => requestJson<{ backups: BackupEntry[] }>('/api/backups'),
   createBackup: (tag = 'manual') =>

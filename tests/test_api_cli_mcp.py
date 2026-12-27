@@ -232,14 +232,16 @@ def test_mcp_server_zero_llm_roundtrip(tmp_path: Path) -> None:
     found = json.loads(call(7, "search_book", {"book_id": bid, "query": "铜镜"})["content"][0]["text"])
     assert len(found["chapters"]) == 1
 
-    # Trend Studio + craft + longform + workspace power tools (zero-LLM, 30 tools total)
-    assert len(tools_resp["result"]["tools"]) == 30
+    # Trend Studio + craft + longform + workspace power tools (zero-LLM, 32 tools total)
+    assert len(tools_resp["result"]["tools"]) == 32
     assert {
         "list_trends",
         "upsert_trend",
         "delete_trend",
         "get_chapter",
         "analyze_chapter_craft",
+        "analyze_book_craft",
+        "save_chapter_critique",
         "upsert_volume",
         "reorder_chapters",
         "import_manuscript",
@@ -249,6 +251,22 @@ def test_mcp_server_zero_llm_roundtrip(tmp_path: Path) -> None:
         "get_writing_stats",
         "create_backup",
     } <= tool_names
+    sc_mcp = json.loads(
+        call(
+            24,
+            "save_chapter_critique",
+            {
+                "chapter_ref": "1",
+                "book_id": bid,
+                "focus": "开篇钩子",
+                "critique": {"overall_verdict": "开篇利落", "top_3_fixes": ["收紧环境描写"]},
+            },
+        )["content"][0]["text"]
+    )
+    assert sc_mcp["id"].startswith("crt_")
+    ab_mcp = json.loads(call(25, "analyze_book_craft", {"book_id": bid})["content"][0]["text"])
+    assert ab_mcp["prose_chapter_count"] == 1
+    assert ab_mcp["critiqued_chapter_count"] == 1
     fb = json.loads(call(20, "find_in_book", {"book_id": bid, "query": "铜镜"})["content"][0]["text"])
     assert fb["total_matches"] == 1
     rb = json.loads(
@@ -876,6 +894,8 @@ def test_multi_provider_profiles_and_websearch_adapters(tmp_path: Path) -> None:
         assert r_res.json().get("backup_filename")
         st_book = client.get(f"/api/books/{ibook}/stats?days=14")
         assert st_book.status_code == 200 and st_book.json()["days"] == 14
+        audit_res = client.get(f"/api/books/{ibook}/craft-audit")
+        assert audit_res.status_code == 200 and audit_res.json()["book_id"] == ibook
         st_glob = client.get("/api/stats?days=30")
         assert st_glob.status_code == 200 and len(st_glob.json()["daily"]) == 30
         bk_post = client.post("/api/backups", json={"tag": "api"})
@@ -928,6 +948,13 @@ def test_multi_provider_profiles_and_websearch_adapters(tmp_path: Path) -> None:
         ).stdout
     )
     assert stats_out["chapter_count"] == 1
+    audit_out = json.loads(
+        subprocess.run(
+            [sys.executable, "-m", "novelos", "--db", db_path, "book", "audit", cbid],
+            capture_output=True, text=True, encoding="utf-8", check=True,
+        ).stdout
+    )
+    assert audit_out["prose_chapter_count"] == 1
     bak_c = json.loads(
         subprocess.run(
             [sys.executable, "-m", "novelos", "--db", db_path, "backup", "create", "--tag", "cli"],

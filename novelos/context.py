@@ -7,6 +7,7 @@ import sqlite3
 from collections import Counter
 from typing import Any
 
+from .craft import analyze_prose_text
 from .db import (
     _search_fts_chapters,
     get_book,
@@ -344,10 +345,38 @@ def build_chapter_brief(
             f"> 必须直接紧接以下场景、时间与情绪余温往下写：\n\n{prev_tail}"
         )
 
+    # Lightweight drift guard over the most recent <= 3 prose chapters (never touches tail or outline)
+    target_words = int(book.get("target_chapter_words") or 2800)
+    recent_drift_warnings: list[str] = []
+    recent_prose_reps = [
+        analyze_prose_text(str(c.get("content") or ""), target_words=target_words, chapter_no=int(c["chapter_no"]))
+        for c in recent_chapters[-3:]
+        if str(c.get("content") or "").strip()
+    ]
+    if recent_prose_reps:
+        if any(int(r.get("markdown_hit_count") or 0) > 0 for r in recent_prose_reps):
+            recent_drift_warnings.append(
+                "最近章节检出 Markdown 语法残留（**/反引号/列表），本章正文必须 100% 纯文本输出，禁止任何排版符号。"
+            )
+        avg_excl_1k = sum(float(r.get("exclamation_per_1k") or 0.0) for r in recent_prose_reps) / len(recent_prose_reps)
+        total_dbl_excl = sum(int(r.get("double_exclamation_count") or 0) for r in recent_prose_reps)
+        if avg_excl_1k >= 9.0 or total_dbl_excl >= 2:
+            recent_drift_warnings.append(
+                "最近章节叹号密度偏高，本章请刻意压低感叹号并禁用双叹号（！！），改用动作与停顿写张力。"
+            )
+        if len(recent_prose_reps) >= 2:
+            avg_recent_w = sum(int(r.get("word_count") or 0) for r in recent_prose_reps) / len(recent_prose_reps)
+            if avg_recent_w < 0.82 * target_words:
+                recent_drift_warnings.append(
+                    f"最近章节均字数偏短（约 {int(round(avg_recent_w))} 字，低于目标 {target_words} 字），"
+                    "本章请把核心冲突与对白演透，勿赶工缩水。"
+                )
+    recent_drift_warnings = recent_drift_warnings[:3]
+
     # Layer 6: Current chapter target & outline (never trimmed)
     target_lines = [
         f"## 六、本章任务：第{current_no}章《{chapter['title'] or '待起名'}》",
-        f"- **目标字数**：约 {book.get('target_chapter_words') or 2800} 字",
+        f"- **目标字数**：约 {target_words} 字",
     ]
     if current_vol is not None:
         vol_line = f"- **所属分卷**：第{current_vol['volume_no']}卷《{current_vol['title'] or '未命名'}》"
@@ -360,6 +389,11 @@ def build_chapter_brief(
         target_lines.append(f"\n### 本章细纲\n{chapter['outline'].strip()}")
     else:
         target_lines.append("\n### 本章细纲\n（暂未填写细纲，请紧接前文与未完伏笔自然推进关键冲突。）")
+
+    if recent_drift_warnings:
+        target_lines.append(
+            "\n### 近期质量纠偏提醒\n" + "\n".join(f"- {w}" for w in recent_drift_warnings)
+        )
 
     if include_current_draft and (chapter.get("content") or "").strip():
         target_lines.append(f"\n### 当前已写草稿\n{chapter['content'].strip()}")
@@ -430,9 +464,11 @@ def build_chapter_brief(
             "unextracted_chapter_count": unextracted_chapter_count,
             "overdue_thread_count": overdue_thread_count,
             "temporal_state_applied": temporal_state_applied,
+            "drift_warning_count": len(recent_drift_warnings),
             "has_previous_tail": bool(prev_tail),
             "previous_chapter_no": prev_chapter["chapter_no"] if prev_chapter else None,
         },
+        "recent_drift_warnings": recent_drift_warnings,
         "selected_characters": [c["name"] for c in selected_characters],
         "selected_lore": [item["title"] for item in selected_lore],
         "active_threads": [t["title"] for t in active_threads],
