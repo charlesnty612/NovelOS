@@ -162,11 +162,18 @@ def test_analyze_prose_detects_markdown_exclamations_duplicates_tics_and_traditi
     trad_rep = analyze_prose_text(trad_text, target_words=300, chapter_no=1)
     assert trad_rep["traditional_hits"] == []
 
-    # Tighter length_status floor: < 0.80 is short.
+    # Tighter length_status floor: < 0.80 is short (no rounding escape for 2390/3000 = 0.7967).
     short_text = "雨点落在檐下，他推开木门走进屋里。" * 42  # ~714 chars
     short_rep = analyze_prose_text(short_text, target_words=1000, chapter_no=1)
     assert short_rep["length_status"] == "short"
     assert short_rep["craft_score"] < 100
+
+    # Exact rounding boundary regression: 2390 / 3000 = 0.79666... rounds to 0.80 at 2 decimals.
+    boundary_text = "雨" * 2390
+    boundary_rep = analyze_prose_text(boundary_text, target_words=3000, chapter_no=34)
+    assert boundary_rep["length_ratio"] == 0.797
+    assert boundary_rep["length_status"] == "short"
+    assert boundary_rep["craft_score"] < 100
 
 
 def test_analyze_book_craft_detects_volume_drift_and_flagged_chapters(tmp_path: Path) -> None:
@@ -198,5 +205,51 @@ def test_analyze_book_craft_detects_volume_drift_and_flagged_chapters(tmp_path: 
         assert any("叹号" in w for w in audit["drift_warnings"])
         assert any("Markdown" in w for w in audit["drift_warnings"])
         assert audit["flagged_chapters"][0]["chapter_no"] == 2
+    finally:
+        conn.close()
+
+
+def test_analyze_book_craft_flags_trailing_unreviewed_drafts(tmp_path: Path) -> None:
+    from novelos.longform import save_chapter_critique
+
+    db_path = str(tmp_path / "trailing_drafts.db")
+    init_db(db_path)
+    conn = get_conn(db_path)
+    try:
+        book = init_book_bundle(conn, {"title": "连更审读测试", "target_chapter_words": 400})["book"]
+        bid = book["id"]
+        sample = "“今晚不动手。”梁砚把铜锁扣回木匣，“门外的人还没走远，等灯灭了再看账本。”\n\n" * 12
+        chs = []
+        for n in range(1, 7):
+            c = create_chapter(conn, bid, {"chapter_no": n, "title": f"第{n}章"})
+            save_chapter_content(conn, c["id"], sample, source="agent_write")
+            chs.append(c)
+
+        # Critique chapter 1 so critiqued_chapter_count > 0, leaving ch2..ch6 (5 chapters) unreviewed drafts.
+        save_chapter_critique(
+            conn,
+            bid,
+            chs[0]["id"],
+            focus="初审",
+            result_dict={"overall_score": 88, "verdict": "通过"},
+            model="test",
+        )
+        audit = analyze_book_craft(conn, bid)
+        assert audit["critiqued_chapter_count"] == 1
+        assert audit["trailing_unreviewed_drafts"] == 5
+        assert any("连续 5 章" in w for w in audit["drift_warnings"])
+
+        # Saving a critique on the latest chapter clears the trailing warning.
+        save_chapter_critique(
+            conn,
+            bid,
+            chs[-1]["id"],
+            focus="卷末复核",
+            result_dict={"overall_score": 92, "verdict": "定稿"},
+            model="test",
+        )
+        cleared = analyze_book_craft(conn, bid)
+        assert cleared["trailing_unreviewed_drafts"] == 0
+        assert not any("连续 5 章" in w for w in cleared["drift_warnings"])
     finally:
         conn.close()

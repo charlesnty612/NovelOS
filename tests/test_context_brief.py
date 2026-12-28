@@ -312,3 +312,40 @@ def test_brief_drift_guard_injects_recent_quality_warnings_without_trimming_tail
         assert "UNIQUE_OUTLINE_CHECK" in md
     finally:
         conn.close()
+
+
+def test_brief_warns_after_five_trailing_unreviewed_drafts(tmp_path: Path) -> None:
+    from novelos.longform import save_chapter_critique
+
+    db_path = str(tmp_path / "unreviewed_brief.db")
+    init_db(db_path)
+    conn = get_conn(db_path)
+    try:
+        book = init_book_bundle(conn, {"title": "审读提醒测试", "target_chapter_words": 400})["book"]
+        bid = book["id"]
+        prose = "雨点落在檐下，他把灯芯挑亮了两分，听着巷尾渐渐走远的木屐声。" * 14
+        chs = []
+        for n in range(1, 6):
+            c = create_chapter(conn, bid, {"chapter_no": n, "title": f"草稿{n}"})
+            save_chapter_content(conn, c["id"], prose, source="agent_write")
+            chs.append(c)
+        c6 = create_chapter(conn, bid, {"chapter_no": 6, "title": "新章", "outline": "继续推进主线。"})
+
+        brief = build_chapter_brief(conn, bid, c6["id"])
+        assert brief["stats"]["trailing_unreviewed_drafts"] == 5
+        assert any("草稿态" in w and "save_chapter_critique" in w for w in brief["recent_drift_warnings"])
+        assert "save_chapter_critique" in brief["brief_markdown"]
+
+        save_chapter_critique(
+            conn,
+            bid,
+            chs[-1]["id"],
+            focus="阶段审读",
+            result_dict={"overall_score": 90, "verdict": "可继续"},
+            model="test",
+        )
+        cleared = build_chapter_brief(conn, bid, c6["id"])
+        assert cleared["stats"]["trailing_unreviewed_drafts"] == 0
+        assert not any("save_chapter_critique" in w for w in cleared["recent_drift_warnings"])
+    finally:
+        conn.close()

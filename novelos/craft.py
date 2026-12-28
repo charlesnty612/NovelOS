@@ -330,11 +330,12 @@ def analyze_prose_text(
         tic_alerts.sort(key=lambda item: (-item["count"], item["word"]))
         tic_alerts = tic_alerts[:6]
 
-    # Length status (tighter floor: < 0.80 is short)
-    length_ratio = round(word_count / goal, 2)
-    if length_ratio < 0.80:
+    # Length status (tighter floor: raw ratio < 0.80 is short, avoid rounding escape)
+    raw_length_ratio = word_count / goal
+    length_ratio = round(raw_length_ratio, 3)
+    if raw_length_ratio < 0.80:
         length_status = "short"
-    elif length_ratio > 1.35:
+    elif raw_length_ratio > 1.35:
         length_status = "long"
     else:
         length_status = "ok"
@@ -381,9 +382,9 @@ def analyze_prose_text(
     if choppy_run_hit:
         score -= 8
     score -= len(pattern_alerts) * 5
-    if length_ratio < 0.68 or length_ratio > 1.45:
+    if raw_length_ratio < 0.68 or raw_length_ratio > 1.45:
         score -= 8
-    elif length_ratio < 0.80:
+    elif raw_length_ratio < 0.80:
         score -= 4
     if word_count >= 500 and (dialogue_ratio < 0.08 or dialogue_ratio > 0.75):
         score -= 6
@@ -424,9 +425,9 @@ def analyze_prose_text(
     for pa in pattern_alerts:
         alerts.append(f"「{pa['label']}」出现 {pa['count']} 次（{pa['per_1k']}/千字），{pa['tip']}")
     if length_status == "short":
-        alerts.append(f"篇幅偏短（{word_count}/{goal} 字，{int(round(length_ratio * 100))}%），建议把核心节拍演透")
+        alerts.append(f"篇幅偏短（{word_count}/{goal} 字，{int(round(raw_length_ratio * 100))}%），建议把核心节拍演透")
     elif length_status == "long":
-        alerts.append(f"篇幅偏长（{word_count}/{goal} 字，{int(round(length_ratio * 100))}%），留意冗余铺垫")
+        alerts.append(f"篇幅偏长（{word_count}/{goal} 字，{int(round(raw_length_ratio * 100))}%），留意冗余铺垫")
     if word_count >= 500 and dialogue_ratio < 0.08:
         alerts.append(f"对白占比偏低（{int(round(dialogue_ratio * 100))}%），注意检查是否像旁白说明书")
     elif word_count >= 500 and dialogue_ratio > 0.75:
@@ -600,6 +601,12 @@ def analyze_book_craft(
 
     prose_chapter_count = len(prose_reports)
     critiqued_chapter_count = sum(1 for ch, _ in prose_reports if critique_counts.get(str(ch["id"]), 0) > 0)
+    trailing_unreviewed_drafts = 0
+    for ch, _ in reversed(prose_reports):
+        if str(ch.get("status") or "draft") == "draft" and critique_counts.get(str(ch["id"]), 0) == 0:
+            trailing_unreviewed_drafts += 1
+        else:
+            break
     if prose_chapter_count > 0:
         avg_craft_score = round(sum(r["craft_score"] for _, r in prose_reports) / prose_chapter_count, 1)
         min_craft_score = min(int(r["craft_score"]) for _, r in prose_reports)
@@ -682,6 +689,11 @@ def analyze_book_craft(
         drift_warnings.append(
             f"已写 {prose_chapter_count} 章正文但尚无任何审读记录（chapter_critiques = 0），建议抽查关键章节"
         )
+    elif trailing_unreviewed_drafts >= 5:
+        drift_warnings.append(
+            f"最近连续 {trailing_unreviewed_drafts} 章正文停留在草稿态且未落审读记录，"
+            "建议先抽查关键章并落库审读与定稿再继续连更"
+        )
 
     # Flagged chapters sorted worst-first
     flagged_chapters: list[dict[str, Any]] = []
@@ -716,6 +728,7 @@ def analyze_book_craft(
         "chapter_count": len(chapter_rows),
         "prose_chapter_count": prose_chapter_count,
         "draft_only_count": draft_only_count,
+        "trailing_unreviewed_drafts": trailing_unreviewed_drafts,
         "critiqued_chapter_count": critiqued_chapter_count,
         "avg_craft_score": avg_craft_score,
         "min_craft_score": min_craft_score,

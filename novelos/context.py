@@ -371,7 +371,27 @@ def build_chapter_brief(
                     f"最近章节均字数偏短（约 {int(round(avg_recent_w))} 字，低于目标 {target_words} 字），"
                     "本章请把核心冲突与对白演透，勿赶工缩水。"
                 )
-    recent_drift_warnings = recent_drift_warnings[:3]
+    critiqued_ids = {
+        str(r["chapter_id"])
+        for r in conn.execute(
+            "SELECT DISTINCT chapter_id FROM chapter_critiques WHERE book_id = ?",
+            (book_id,),
+        ).fetchall()
+    }
+    trailing_unreviewed_drafts = 0
+    for c in reversed(all_chapters):
+        if not str(c.get("content") or "").strip():
+            continue
+        if str(c.get("status") or "draft") == "draft" and str(c["id"]) not in critiqued_ids:
+            trailing_unreviewed_drafts += 1
+        else:
+            break
+    if trailing_unreviewed_drafts >= 5:
+        recent_drift_warnings.append(
+            f"最近已连续 {trailing_unreviewed_drafts} 章正文处于草稿态且未落审读记录，"
+            "建议先抽查关键章并调用 save_chapter_critique 落库审读与微调定稿，再继续推进后续章节。"
+        )
+    recent_drift_warnings = recent_drift_warnings[:4]
 
     # Layer 6: Current chapter target & outline (never trimmed)
     target_lines = [
@@ -464,6 +484,7 @@ def build_chapter_brief(
             "unextracted_chapter_count": unextracted_chapter_count,
             "overdue_thread_count": overdue_thread_count,
             "temporal_state_applied": temporal_state_applied,
+            "trailing_unreviewed_drafts": trailing_unreviewed_drafts,
             "drift_warning_count": len(recent_drift_warnings),
             "has_previous_tail": bool(prev_tail),
             "previous_chapter_no": prev_chapter["chapter_no"] if prev_chapter else None,
